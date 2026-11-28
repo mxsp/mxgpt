@@ -789,7 +789,7 @@ async function boot() {
   S.projects = projData?.projects || [];
   S.activeProject = projData?.activeProject || null;
 
-  $('#appVersionBadge').textContent = `v${info.version || '2.0.0'}`;
+  $('#appVersionBadge').textContent = `v${info.version || '2.0.1'}`;
   applyThemeUI(S.settings.theme || 'light');
   setMode(S.settings.defaultMode || 'copilot');
   setThink(S.settings.think || 'low');
@@ -1611,41 +1611,78 @@ function renderDiffLinesHtml(diff) {
 
 function renderCopilotPanel(msg) {
   if (!msg.plan && !(msg.workers && msg.workers.length)) return null;
-  const panel = document.createElement('div');
-  panel.className = 'subagents-panel';
   const workers = msg.workers || [];
   const running = workers.filter((w) => w.status === 'running').length;
+  const failed = workers.filter((w) => w.status === 'error' || w.ok === false).length;
   const done = workers.filter((w) => w.status !== 'running' && !w.error && w.ok !== false).length;
+  const totalMs = workers.reduce((acc, w) => acc + (Number(w.elapsedMs) || 0), 0);
+  const pct = workers.length ? Math.round(((done + failed) / workers.length) * 100) : 100;
 
-  const head = document.createElement('div');
+  const panel = document.createElement('details');
+  panel.className = 'subagents-panel';
+  panel.open = Boolean(running > 0 || failed > 0 || workers.length <= 4);
+
+  const head = document.createElement('summary');
   head.className = 'subagents-header';
+  const statChips = [];
+  if (running) statChips.push(`<span class="sa-stat-chip running">● ${running} running</span>`);
+  if (done) statChips.push(`<span class="sa-stat-chip done">✓ ${done}/${workers.length}</span>`);
+  if (failed) statChips.push(`<span class="sa-stat-chip error">✗ ${failed} failed</span>`);
+  if (!workers.length) statChips.push(`<span class="sa-stat-chip">Direct</span>`);
+  if (totalMs > 0) statChips.push(`<span class="sa-stat-chip">${(totalMs / 1000).toFixed(1)}s</span>`);
+
   head.innerHTML = `
     <span class="sa-h-icon"><svg><use href="#i-agents"/></svg></span>
-    <span class="sa-h-title">${esc(msg.plan?.goal || 'Copilot Orchestration')}</span>
-    <span class="sa-h-meta">${workers.length ? `${done}/${workers.length} fast workers${running ? ' · running' : ''}` : 'Smart direct'}</span>`;
+    <span class="sa-h-title">${esc(msg.plan?.goal || (workers.length ? 'Subagents & Local Tools' : 'Copilot Orchestration'))}</span>
+    <span class="sa-h-stats">${statChips.join('')}</span>`;
+
+  if (workers.length > 1) {
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'sa-toggle-all';
+    toggleBtn.textContent = 'Expand all';
+    toggleBtn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      panel.open = true;
+      const cards = panel.querySelectorAll('.subagent-card');
+      const allOpen = [...cards].every((c) => c.classList.contains('open'));
+      cards.forEach((c) => c.classList.toggle('open', !allOpen));
+      toggleBtn.textContent = allOpen ? 'Expand all' : 'Collapse all';
+    };
+    head.appendChild(toggleBtn);
+  }
   panel.appendChild(head);
 
   if (workers.length) {
+    const prog = document.createElement('div');
+    prog.className = 'sa-progress-track';
+    prog.innerHTML = `<div class="sa-progress-fill${running === 0 && failed === 0 ? ' complete' : ''}" style="width:${pct}%"></div>`;
+    panel.appendChild(prog);
+
     const grid = document.createElement('div');
     grid.className = 'subagents-grid';
     for (const w of workers) {
       const card = document.createElement('div');
       const isRun = w.status === 'running';
       const isErr = w.status === 'error' || w.ok === false;
-      card.className = 'subagent-card' + (isRun ? ' running open' : isErr ? ' error' : '');
+      const roleClass = w.role ? ` role-${esc(w.role)}` : '';
+      card.className = 'subagent-card' + (isRun ? ' running open' : isErr ? ' error open' : '');
       const stat = isRun
         ? `<span class="sa-pill running">Running</span>`
         : isErr
           ? `<span class="sa-pill error">Failed</span>`
           : `<span class="sa-pill done">${w.elapsedMs ? (w.elapsedMs / 1000).toFixed(1) + 's' : 'Done'}${w.tokensPerSec ? ' · ' + w.tokensPerSec + ' t/s' : ''}</span>`;
+      const previewTxt = String(w.summary || w.brief || w.stream || w.error || '').replace(/\s+/g, ' ').trim();
       card.innerHTML = `
         <button type="button" class="subagent-head">
           <div class="subagent-top">
-            <span class="subagent-role">${esc(w.label || 'Worker')}</span>
+            <span class="subagent-role${roleClass}">${esc(w.label || 'Worker')}</span>
             <span class="subagent-model">${esc((w.model || 'fast').replace(/:latest$/, ''))}</span>
             ${stat}
           </div>
-          <div class="subagent-task">${esc(w.task || '')}</div>
+          <div class="subagent-task" title="${esc(w.task || '')}">${esc(w.task || '')}</div>
+          ${previewTxt ? `<div class="subagent-preview">${esc(previewTxt.slice(0, 140))}</div>` : ''}
         </button>
         <div class="subagent-body" data-worker-body="${esc(w.id || '')}">${esc(w.brief || w.stream || w.error || 'Retrieving…')}</div>`;
       card.querySelector('.subagent-head').onclick = () => card.classList.toggle('open');
@@ -2117,13 +2154,18 @@ function renderPacificCouncilCard(council, isLive = false) {
 
   const winner = council.tally?.winner;
   const totalVotes = council.tally?.totalVotes || 0;
+  const agents = Array.isArray(council.agents) ? council.agents : [];
+  const proposedCount = agents.filter((a) => a.status === 'proposed' || a.status === 'voted').length;
+  const votedCount = agents.filter((a) => a.status === 'voted').length;
+  const elapsedSec = council.elapsedMs ? `${(council.elapsedMs / 1000).toFixed(1)}s` : '';
+
   const statusLbl = council.phase === 'proposals'
-    ? 'Debating proposals…'
+    ? `Proposals (${proposedCount}/${agents.length})`
     : council.phase === 'voting'
-      ? 'Cross-examining & voting…'
+      ? `Debating & Voting (${votedCount}/${agents.length})`
       : winner
         ? `Winner: ${winner.optionTitle} (${winner.votes}/${totalVotes} votes)`
-        : 'Executing mandate';
+        : 'Executing winning mandate';
 
   const sum = document.createElement('summary');
   sum.innerHTML = `
@@ -2131,52 +2173,91 @@ function renderPacificCouncilCard(council, isLive = false) {
       <span class="pacific-badge">Pacific Council</span>
       <span>${esc(statusLbl)}</span>
     </span>
-    <span class="pacific-chief-pill">${council.agentCount || (council.agents?.length || 0)} Agents · Chief ×${council.chiefWeight || 3}</span>`;
+    <span class="pacific-head-right">
+      ${elapsedSec ? `<span class="exec-pill">${esc(elapsedSec)}</span>` : ''}
+      <span class="pacific-chief-pill">${council.agentCount || agents.length} Agents · Chief ×${council.chiefWeight || 3}</span>
+    </span>`;
   det.appendChild(sum);
 
   const body = document.createElement('div');
   body.className = 'pacific-body';
 
+  // 4-Stage Pipeline Overview Stepper
+  const phaseOrder = { proposals: 0, voting: 1, executing: 3 };
+  const curStep = council.chief?.status === 'deciding' ? 2 : (phaseOrder[council.phase] ?? 0);
+  const steps = [
+    { label: `1. Proposals (${proposedCount}/${agents.length})` },
+    { label: `2. Debate & Vote (${votedCount}/${agents.length})` },
+    { label: `3. Chief ×${council.chiefWeight || 3}` },
+    { label: '4. Execute' },
+  ];
+  const stepper = document.createElement('div');
+  stepper.className = 'pacific-stepper';
+  steps.forEach((st, idx) => {
+    const cls = idx < curStep ? 'done' : idx === curStep ? (council.phase === 'executing' && !isLive ? 'done' : 'active') : '';
+    const sEl = document.createElement('div');
+    sEl.className = `pacific-step ${cls}`;
+    sEl.innerHTML = `<span class="pacific-step-dot"></span><span>${esc(st.label)}</span>`;
+    stepper.appendChild(sEl);
+  });
+  body.appendChild(stepper);
+
+  // Weighted Vote Tally + Voter Chips
   if (council.tally?.ranked?.length) {
     const tallyEl = document.createElement('div');
     tallyEl.className = 'pacific-tally';
     for (const r of council.tally.ranked.filter((x) => x.votes > 0)) {
       const pct = totalVotes > 0 ? Math.round((r.votes / totalVotes) * 100) : 0;
       const isWin = r.id === winner?.id;
-      const hasChief = (r.voters || []).some((v) => v.isChief);
+      const votersHtml = (r.voters || []).map((v) =>
+        `<span class="pacific-voter-chip${v.isChief ? ' chief' : ''}" title="${esc(v.rationale || '')}">${esc(v.isChief ? `Chief ×${v.weight}` : `${v.voterName} (+${v.weight})`)}</span>`
+      ).join('');
       const row = document.createElement('div');
       row.className = 'pacific-tally-row';
       row.innerHTML = `
-        <span><strong>${esc(r.optionTitle)}</strong>${hasChief ? ' · <span class="pacific-chief-pill">Chief ×3</span>' : ''}</span>
+        <span><strong>${esc(r.optionTitle)}</strong>${isWin ? ' <span class="pacific-badge">Winner</span>' : ''}</span>
         <span><strong>${r.votes}</strong>/${totalVotes} (${pct}%)</span>
-        <div class="pacific-bar-track"><div class="pacific-bar-fill${isWin ? ' winner' : ''}" style="width:${pct}%"></div></div>`;
+        <div class="pacific-bar-track"><div class="pacific-bar-fill${isWin ? ' winner' : ''}" style="width:${pct}%"></div></div>
+        ${votersHtml ? `<div class="pacific-voters">${votersHtml}</div>` : ''}`;
       tallyEl.appendChild(row);
     }
     body.appendChild(tallyEl);
   }
 
-  if (council.chief?.rationale) {
+  // Chief Decision & Collapsible Merged Execution Plan
+  if (council.chief?.rationale || council.chief?.mergedPlan) {
     const vd = document.createElement('div');
     vd.className = 'pacific-verdict';
-    vd.innerHTML = `<strong>Pacific Chief (3 votes → ${esc(council.chief.voteFor)}):</strong> ${esc(council.chief.rationale)}`;
+    vd.innerHTML = `
+      <div><strong>Pacific Chief (${council.chiefWeight || 3} votes → ${esc(council.chief.voteFor || 'winner')}):</strong> ${esc(council.chief.rationale || '')}</div>
+      ${council.chief.mergedPlan ? `<details class="pacific-plan-box"><summary>View Chief's Merged Execution Plan</summary><pre>${esc(council.chief.mergedPlan)}</pre></details>` : ''}`;
     body.appendChild(vd);
   }
 
-  if (Array.isArray(council.agents) && council.agents.length) {
+  // Click-to-Expand Specialist Cards
+  if (agents.length) {
     const grid = document.createElement('div');
     grid.className = 'pacific-grid';
-    for (const a of council.agents) {
+    for (const a of agents) {
       const card = document.createElement('div');
-      card.className = 'pacific-agent';
-      const voteBadge = a.voteFor ? `1v → ${a.voteFor}` : (a.status || 'thinking');
+      const isWinnerPick = winner?.id && a.voteFor === winner.id;
+      card.className = 'pacific-agent' + (isWinnerPick ? ' winner-pick' : '');
+      const voteBadge = a.voteFor ? `1v → ${a.voteFor}` : (a.status === 'proposed' ? 'Proposed' : a.status === 'error' ? 'Error' : 'Thinking…');
       card.innerHTML = `
         <div class="pacific-agent-head">
-          <span>${esc(a.name)}</span>
+          <span><span class="pacific-role-tag">${esc(a.badge || 'AGENT')}</span> ${esc(a.name)}</span>
           <span class="exec-pill">${esc(voteBadge)}</span>
         </div>
         ${a.optionTitle ? `<div><strong>${esc(a.optionTitle)}</strong></div>` : ''}
-        ${a.proposal ? `<div class="pacific-agent-crit">${esc(a.proposal.slice(0, 150))}</div>` : ''}
-        ${a.critique ? `<div class="pacific-agent-crit"><em>Critique:</em> ${esc(a.critique.slice(0, 130))}</div>` : ''}`;
+        <div class="pacific-agent-short">
+          ${a.proposal ? `<div class="pacific-agent-crit">${esc(a.proposal.slice(0, 120))}${a.proposal.length > 120 ? '…' : ''}</div>` : ''}
+          ${a.critique ? `<div class="pacific-agent-crit"><em>Critique:</em> ${esc(a.critique.slice(0, 100))}${a.critique.length > 100 ? '…' : ''}</div>` : ''}
+        </div>
+        <div class="pacific-agent-full">
+          ${a.proposal ? `<div><strong>Proposal:</strong> ${esc(a.proposal)}</div>` : ''}
+          ${a.critique ? `<div style="margin-top:4px"><strong>Critique:</strong> ${esc(a.critique)}</div>` : ''}
+        </div>`;
+      card.onclick = () => card.classList.toggle('open');
       grid.appendChild(card);
     }
     body.appendChild(grid);
@@ -2548,12 +2629,18 @@ function flushStreamThink(st) {
 
 function refreshStreamPlanPanel(st) {
   if (!isViewingStream(st) || !st.live?.el?.isConnected) return;
-  const cp = renderCopilotPanel(st.assistant);
   st.live.planSlot.innerHTML = '';
-  if (cp) {
-    st.live.planSlot.hidden = false;
-    st.live.planSlot.appendChild(cp);
+  let hasAny = false;
+  if (st.assistant.pacific) {
+    st.live.planSlot.appendChild(renderPacificCouncilCard(st.assistant.pacific, true));
+    hasAny = true;
   }
+  const cp = renderCopilotPanel(st.assistant);
+  if (cp) {
+    st.live.planSlot.appendChild(cp);
+    hasAny = true;
+  }
+  st.live.planSlot.hidden = !hasAny;
 }
 
 function handleGlobalCoworkEvent({ streamId: sid, event: ev, data: d }) {
@@ -2611,11 +2698,8 @@ function handleGlobalCoworkEvent({ streamId: sid, event: ev, data: d }) {
     }
   } else if (ev === 'pacific_state') {
     st.assistant.pacific = d;
-    if (live?.planSlot?.isConnected) {
-      live.planSlot.innerHTML = '';
-      live.planSlot.appendChild(renderPacificCouncilCard(d, true));
-      scrollFeedIfNearBottom(true);
-    }
+    refreshStreamPlanPanel(st);
+    scrollFeedIfNearBottom(true);
   } else if (ev === 'copilot_plan') {
     st.assistant.plan = d;
     refreshStreamPlanPanel(st);
@@ -5975,7 +6059,7 @@ projZoneDrop.addEventListener('drop', async (e) => {
 boot().catch((e) => toast(`Startup error: ${e.message}`, 5000));
 
 /* ============================================================================
- * Integrated Live Browser Pane + AI Browser Tools Bridge (v2.0.0)
+ * Integrated Live Browser Pane + AI Browser Tools Bridge (v2.0.1)
  * ============================================================================ */
 (() => {
   const wv = document.getElementById('browserWebview');
