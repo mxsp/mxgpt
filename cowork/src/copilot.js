@@ -23,6 +23,8 @@ const piiShield = require('./pii-shield');
 const docIndex = require('./doc-index');
 const officeExport = require('./office-export');
 const pacific = require('./pacific');
+const mcpClient = require('./mcp-client');
+const skillsEngine = require('./skills-engine');
 
 const ROLE_META = {
   web_research: { role: 'researcher', label: 'Web Search' },
@@ -212,6 +214,7 @@ const READ_ONLY_TOOL_NAMES = new Set([
   'browser_eval',
   'browser_navigate',
   'browser_screenshot',
+  'load_skill',
 ]);
 
 function buildNativeTools(toolsCfg, resolvedExecTarget = 'container') {
@@ -663,6 +666,20 @@ function buildNativeTools(toolsCfg, resolvedExecTarget = 'container') {
       },
     },
   });
+  tools.push({
+    type: 'function',
+    function: {
+      name: 'load_skill',
+      description: 'Load the full step-by-step playbook for an available Company Skill (e.g. obsolescence-pcn, sbom-lifecycle, service-rma, sales-rfp-quote, or custom workspace skills).',
+      parameters: {
+        type: 'object',
+        properties: {
+          skill_id: { type: 'string', description: 'Skill ID from the Available Company Skills list' },
+        },
+        required: ['skill_id'],
+      },
+    },
+  });
   return tools;
 }
 
@@ -690,8 +707,9 @@ async function executeReadOnlyTool(tc, { workspace, unmask = (s) => s, onEvent, 
     browser_eval: 'Browser Eval',
     browser_navigate: 'Browser Navigate',
     browser_screenshot: 'Browser Screenshot',
+    load_skill: 'Load Skill',
   };
-  const taskTitle = args.path || args.url || args.title || args.panel || args.query || args.focus || args.server_id || labelMap[name] || name;
+  const taskTitle = args.path || args.url || args.skill_id || args.title || args.panel || args.query || args.focus || args.server_id || labelMap[name] || name;
   onEvent?.('worker_start', {
     id,
     type: name,
@@ -810,6 +828,11 @@ async function executeReadOnlyTool(tc, { workspace, unmask = (s) => s, onEvent, 
       const saved = storage.saveTask(task);
       if (saved) onEvent?.('tasks_saved', [saved]);
       out = `✓ Added task "${title}" (priority: ${task.priority}) to the Project Tasks board.`;
+    } else if (name === 'load_skill') {
+      const sid = String(args.skill_id || args.skillId || '').trim();
+      const skill = skillsEngine.loadSkillContent(sid, workspace);
+      if (!skill) throw new Error(`Skill not found: ${sid}`);
+      out = `[Loaded Company Skill: ${skill.name} (${skill.id}) · Department: ${skill.department}]\n\n${skill.content}`;
     } else if (name === 'git_inspect') {
       const g = await localTools.gitInspect(workspace, args.focus || '');
       out = g.text.slice(0, 10000);
@@ -932,6 +955,7 @@ async function runAgenticToolLoop({
   onContainerOutput,
   onUiAction,
   onBrowserAction,
+  mcpMetaByQualified = null,
   maxRounds = 48,
 }) {
   const cfg = storage.getSettings();
@@ -994,6 +1018,10 @@ async function runAgenticToolLoop({
     const needsApproval = calls.some((tc) => {
       const name = String(tc?.name || '').toLowerCase();
       if (READ_ONLY_TOOL_NAMES.has(name) || name === 'save_memory') return false;
+      if (mcpMetaByQualified?.has(name)) {
+        const meta = mcpMetaByQualified.get(name);
+        return meta.mode === 'approval' && !effAutoEdits;
+      }
       if (['write_file', 'edit_file', 'file_action', 'create_office_doc', 'fill_docx_template', 'edit_table'].includes(name)) {
         return !effAutoEdits;
       }
@@ -1046,6 +1074,36 @@ async function runAgenticToolLoop({
         if (READ_ONLY_TOOL_NAMES.has(name)) {
           toolResultText = await executeReadOnlyTool(tc, { workspace, unmask, onEvent, onUiAction, onBrowserAction });
           if (/^Tool error \(/i.test(toolResultText)) didFail = true;
+        } else if (mcpMetaByQualified?.has(name)) {
+          const meta = mcpMetaByQualified.get(name);
+          const wid = storage.newId('mcp');
+          const mStart = Date.now();
+          onEvent?.('worker_start', {
+            id: wid,
+            type: 'mcp',
+            role: 'analyst',
+            label: `MCP · ${meta.serverName}`,
+            model: 'mcp',
+            task: `${meta.toolName}(${JSON.stringify(args).slice(0, 90)})`,
+            startedAt: mStart,
+          });
+          try {
+            const mcpRes = await mcpClient.callMcpTool(meta.server, meta.toolName, args);
+            toolResultText = `[MCP ${meta.serverName}/${meta.toolName}]\n${mcpRes.text}`;
+            if (mcpRes.isError) didFail = true;
+            onEvent?.('worker_done', {
+              id: wid,
+              ok: !mcpRes.isError,
+              elapsedMs: Date.now() - mStart,
+              summary: `${meta.serverName}: ${meta.toolName}`,
+              brief: mcpRes.text.slice(0, 600),
+              citations: [],
+            });
+          } catch (e) {
+            didFail = true;
+            toolResultText = `✗ MCP call failed (${meta.serverName}/${meta.toolName}): ${e.message}`;
+            onEvent?.('worker_done', { id: wid, ok: false, elapsedMs: Date.now() - mStart, error: e.message, summary: `${meta.serverName} failed`, citations: [] });
+          }
         } else if (['write_file', 'edit_file', 'file_action', 'create_office_doc', 'fill_docx_template'].includes(name) && toolsCfg.osFiles) {
           const tmp = { fileActions: [], tableEdits: [], codeRuns: [], savedNotes: [], savedTasks: [] };
           await mergeNativeToolCalls([tc], tmp, toolsCfg, resolvedExecTarget, unmask);
@@ -1517,6 +1575,8 @@ function buildSystemPrompt({
   blueprint,
   wsSnapshot,
   globalCustomInstr,
+  companyContextBlock = '',
+  skillsSummary = '',
   projectContextBlock,
   activeViewContextBlock,
   toolsCfg,
@@ -1524,6 +1584,7 @@ function buildSystemPrompt({
   resolvedExecTarget,
   effAutoEdits,
   effAutoCode,
+  chatScope = 'project',
   isCopilotSynthesis = false,
 }) {
   const isWin = process.platform === 'win32';
@@ -1563,7 +1624,7 @@ function buildSystemPrompt({
         : '- Execute: run_code (isolated container at /workspace)') : '',
       toolsCfg.notes ? '- Memory: save_memory' : '',
       '- Integrated Live Browser: browser_open (open any http/https URL like http://127.0.0.1:5000 directly inside mx-Cowork\'s integrated browser pane), browser_read (inspect live DOM text, interactive elements & console errors), browser_click, browser_type, browser_eval, browser_navigate (back/forward/reload/scroll), browser_screenshot (capture PNG)',
-      '- App & OS Integration: open_url (opens in integrated browser by default, or OS browser with external:true), open_in_sidebar (open browser/files/graph/tasks/notes/artifact pane), create_task (add tasks to Project Tasks board)',
+      '- App & OS Integration: open_url (opens in integrated browser by default, or OS browser with external:true), open_in_sidebar (open browser/files/graph/tasks/notes/artifact pane), create_task (add tasks to Project Tasks board), load_skill (load full company department playbooks on demand)',
       '- IMPORTANT: Whenever the user asks to open, preview, run, or test a web app/URL in the browser (or integrated browser), CALL browser_open(url) directly — NEVER tell the user to copy-paste the URL manually!',
       'CRITICAL: Never duplicate native tool calls as fenced ```file-actions, ```code-run, or ```table-edits JSON blocks in Markdown.',
     ].filter(Boolean).join('\n');
@@ -1592,12 +1653,14 @@ function buildSystemPrompt({
   }
 
   return [
-    `[Role & Environment]\nYou are ${roleTitle}, a senior full-stack software engineer and executive Office/data coworker operating directly on the user's workstation.\nDate: ${today} | Workspace: ${workspace}\n${toolsCfg.container ? envLine : ''}\n${modeLine}`.trim(),
-    blueprint
-      ? `[Project Structure & Stack]\n${blueprint}`
-      : (wsSnapshot ? `[Workspace Top-Level Items]\n${wsSnapshot}` : ''),
+    `[Role & Environment]\nYou are ${roleTitle}, a senior full-stack software engineer and executive Office/data coworker operating directly on the user's workstation.\nDate: ${today} | Scope: ${chatScope === 'quick' ? 'Quick Chat (lightweight, ad-hoc)' : `Project Workspace (${workspace})`}\n${toolsCfg.container ? envLine : ''}\n${modeLine}`.trim(),
+    companyContextBlock,
+    skillsSummary,
+    chatScope === 'project'
+      ? (blueprint ? `[Project Structure & Stack]\n${blueprint}` : (wsSnapshot ? `[Workspace Top-Level Items]\n${wsSnapshot}` : ''))
+      : '',
     globalCustomInstr ? `[User Custom Instructions]\n${globalCustomInstr}` : '',
-    projectContextBlock ? `[Project & Workspace Rules]\n${projectContextBlock}` : '',
+    chatScope === 'project' && projectContextBlock ? `[Project & Workspace Rules]\n${projectContextBlock}` : '',
     activeViewContextBlock,
     `[Closed-Loop Execution Protocol]\n${workflowProtocol.join('\n')}${isCopilotSynthesis ? '\n7. SYNTHESIS: Ground your actions and final answer in the retrieved local tool & worker evidence below.' : ''}`,
     toolingSection,
@@ -1920,6 +1983,7 @@ async function runCoworkTurn({
   stdExecTarget = '',
   autoAcceptEdits = undefined,
   autoRunCode = undefined,
+  chatScope = 'project', // 'quick' | 'project'
   isHarness = false,
   think = 'low',
   signal,
@@ -1929,6 +1993,9 @@ async function runCoworkTurn({
   onBrowserAction,
 }) {
   const cfg = storage.getSettings();
+  if (cfg.localOllamaOnly && cfg.endpointType !== 'ollama') {
+    throw new Error('Local-Only Ollama Mode is enabled in Settings → Company & MCP. Switch your provider to Direct Ollama (e.g. http://localhost:11434) or disable Local-Only Mode.');
+  }
   const toolsCfg = resolveEnabledTools(cfg, toolOverrides);
 
   // Enforce 2-Tier Usage Limits unless Overboost (Energy) is active (Overboost removes all limits)
@@ -2092,16 +2159,27 @@ async function runCoworkTurn({
     if (fallbackRemote && !/:latest$/i.test(fallbackRemote)) workerModel = fallbackRemote;
   }
 
+  // Build Company & Department Context + Lazy Skills Index + Active MCP Tools
+  const deptId = activeProject?.departmentProfile || cfg.departmentProfile || 'general';
+  const deptProf = skillsEngine.DEPARTMENT_PROFILES[deptId] || skillsEngine.DEPARTMENT_PROFILES.general;
+  const companyParts = [];
+  if (cfg.companyName) companyParts.push(`Company: ${cfg.companyName}`);
+  if (deptId !== 'general') companyParts.push(`Department Profile: ${deptProf.label} — ${deptProf.guidance}`);
+  if (cfg.companyPolicy) companyParts.push(`Company Policy & Guardrails:\n${cfg.companyPolicy.slice(0, 3000)}`);
+  const companyContextBlock = companyParts.length ? `[Company & Department Context]\n${companyParts.join('\n')}` : '';
+  const skillsSummary = chatScope === 'quick' ? '' : skillsEngine.buildSkillsPromptSummary(workspace, deptId);
+  const mcpDiscovery = await mcpClient.discoverAllEnabledTools(chatScope === 'quick' ? '' : workspace).catch(() => ({ tools: [], metaByQualified: new Map(), servers: [] }));
+
   // ---- Direct Fast or Smart modes
   if (mode === 'fast' || mode === 'smart') {
     const chosenModel = mode === 'fast'
       ? guardModel(cfg.fastModel, 'lfm3:latest')
       : guardModel(cfg.smartModel, 'inkling-2-mini:latest');
     const useNativeTools = supportsNativeTools(chosenModel);
-    const nativeTools = useNativeTools ? buildNativeTools(toolsCfg, resolvedExecTarget) : [];
+    const nativeTools = useNativeTools ? [...buildNativeTools(toolsCfg, resolvedExecTarget), ...(mcpDiscovery.tools || [])] : [];
     onEvent('phase', { phase: 'preparing', label: `${mode === 'fast' ? 'Fast' : 'Smart'} · ${chosenModel.replace(/:latest$/, '')}` });
     let directBlueprint = '';
-    if (toolsCfg.osFiles) {
+    if (toolsCfg.osFiles && chatScope === 'project') {
       try {
         const bp = await localFiles.projectBlueprint(workspace);
         directBlueprint = bp.text || '';
@@ -2125,6 +2203,8 @@ async function runCoworkTurn({
       blueprint: directBlueprint,
       wsSnapshot: '',
       globalCustomInstr: cfg.customInstructions || '',
+      companyContextBlock,
+      skillsSummary,
       projectContextBlock,
       activeViewContextBlock,
       toolsCfg,
@@ -2132,6 +2212,7 @@ async function runCoworkTurn({
       resolvedExecTarget,
       effAutoEdits,
       effAutoCode,
+      chatScope,
       isCopilotSynthesis: false,
     });
 
@@ -2170,7 +2251,8 @@ async function runCoworkTurn({
         onEvent,
         onContainerOutput,
         onUiAction,
-  onBrowserAction,
+        onBrowserAction,
+        mcpMetaByQualified: mcpDiscovery.metaByQualified,
       });
       res = loopOut.res;
       activeMsgs = loopOut.finalMessages;
@@ -2304,7 +2386,7 @@ async function runCoworkTurn({
 
   let wsSnapshot = '';
   let wsBlueprint = '';
-  if (toolsCfg.osFiles) {
+  if (toolsCfg.osFiles && chatScope === 'project') {
     try {
       const bp = await localFiles.projectBlueprint(workspace);
       wsBlueprint = bp.text || '';
@@ -2451,7 +2533,7 @@ Rules:
   // Stage 3: Orchestrator / Pacific Chief synthesizes & executes closed-loop plan
   onEvent('phase', { phase: 'synthesizing', label: isPacific ? `${orchestratorLabel} executing winning mandate…` : `${orchestratorLabel} synthesizing…` });
   const useNativeTools = supportsNativeTools(orchestratorModel);
-  const nativeTools = useNativeTools ? buildNativeTools(toolsCfg, resolvedExecTarget) : [];
+  const nativeTools = useNativeTools ? [...buildNativeTools(toolsCfg, resolvedExecTarget), ...(mcpDiscovery.tools || [])] : [];
 
   const synthSys = buildSystemPrompt({
     roleTitle: `mx-Cowork (${orchestratorLabel})`,
@@ -2460,6 +2542,8 @@ Rules:
     blueprint: wsBlueprint,
     wsSnapshot,
     globalCustomInstr: cfg.customInstructions || '',
+    companyContextBlock,
+    skillsSummary,
     projectContextBlock,
     activeViewContextBlock,
     toolsCfg,
@@ -2467,6 +2551,7 @@ Rules:
     resolvedExecTarget,
     effAutoEdits,
     effAutoCode,
+    chatScope,
     isCopilotSynthesis: true,
   });
 
@@ -2517,7 +2602,8 @@ Rules:
       onEvent,
       onContainerOutput,
       onUiAction,
-  onBrowserAction,
+      onBrowserAction,
+      mcpMetaByQualified: mcpDiscovery.metaByQualified,
       maxRounds: isPacific ? 96 : 48,
     });
     finalRes = loopOut.res;

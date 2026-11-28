@@ -94,6 +94,14 @@ const DEFAULT_SETTINGS = {
   piiShieldEnabled: false,
   piiCustomTerms: '',
   globalHotkey: 'Alt+Space',
+  // Company Integration, MCP, Skills, Local Ollama & Sidebar Scope (v2.1.0)
+  companyName: '',
+  departmentProfile: 'general', // 'general' | 'engineering' | 'obsolescence' | 'service' | 'sales'
+  companyPolicy: '',
+  localOllamaOnly: false,
+  mcpServers: [],
+  disabledSkills: [],
+  sidebarScope: 'projects', // 'quick' | 'projects'
 };
 
 function readJson(file, fallback) {

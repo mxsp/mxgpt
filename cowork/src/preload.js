@@ -150,6 +150,13 @@ contextBridge.exposeInMainWorld('cowork', {
   exportPdf: (opts) => ipcRenderer.invoke('export:pdf', opts),
   exportIcs: (evt) => ipcRenderer.invoke('export:ics', evt),
 
+  // Company Integration: MCP Servers, Skills & Workspace Scaffolding
+  listMcpServers: () => ipcRenderer.invoke('mcp:list'),
+  testMcpServer: (server) => ipcRenderer.invoke('mcp:test', server),
+  clearMcpCache: () => ipcRenderer.invoke('mcp:clearCache'),
+  listCompanySkills: () => ipcRenderer.invoke('skills:list'),
+  scaffoldCompanyWorkspace: (opts) => ipcRenderer.invoke('skills:scaffold', opts),
+
   // Reusable Slash Workflows Library
   listWorkflows: () => ipcRenderer.invoke('workflows:list'),
   saveWorkflow: (wf) => ipcRenderer.invoke('workflows:save', wf),

@@ -32,6 +32,8 @@ const diffEngine = require('./diff-engine');
 const officeExport = require('./office-export');
 const docIndex = require('./doc-index');
 const automations = require('./automations');
+const mcpClient = require('./mcp-client');
+const skillsEngine = require('./skills-engine');
 
 const ACTIVE_RUNS = new Map(); // chatId -> AbortController
 let mainWindow = null;
@@ -620,6 +622,7 @@ function registerIpc() {
         stdExecTarget,
         autoAcceptEdits: preAutoAcceptEdits,
         autoRunCode: preAutoRunCode,
+        chatScope: payload?.chatScope || (chat.projectId ? 'project' : 'quick'),
         isHarness,
         think,
         signal: controller.signal,
@@ -1038,6 +1041,22 @@ function registerIpc() {
   });
   ipcMain.handle('files:officeList', async () => ({ files: await localFiles.listOfficeFiles() }));
 
+  // ---- Company Integration: MCP Servers, Skills & Workspace Scaffolding (v2.1.0)
+  ipcMain.handle('mcp:list', () => ({
+    servers: mcpClient.listConfiguredServers(localFiles.getWorkspace()),
+  }));
+  ipcMain.handle('mcp:test', (_, server) => mcpClient.discoverServerTools(server || {}, true));
+  ipcMain.handle('mcp:clearCache', () => { mcpClient.clearCache(); return { ok: true }; });
+  ipcMain.handle('skills:list', () => ({
+    skills: skillsEngine.listAllSkills(localFiles.getWorkspace()),
+    profiles: skillsEngine.DEPARTMENT_PROFILES,
+  }));
+  ipcMain.handle('skills:scaffold', (_, opts) => {
+    const ws = localFiles.getWorkspace();
+    const dept = opts?.department || storage.getSettings().departmentProfile || 'obsolescence';
+    return skillsEngine.scaffoldWorkspaceCompanyStructure(ws, dept);
+  });
+
   // ---- Real Office & PDF Exports (.docx, .xlsx, .pdf, .ics)
   const slugify = (s, fallback = 'mx-cowork-export') =>
     String(s || fallback).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || fallback;
@@ -1332,6 +1351,7 @@ app.on('will-quit', () => {
 
 app.on('before-quit', () => {
   containerRunner.stopAllServers().catch(() => {});
+  mcpClient.shutdownAll();
 });
 
 app.on('window-all-closed', () => {

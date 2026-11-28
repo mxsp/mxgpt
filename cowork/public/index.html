@@ -132,9 +132,15 @@
     </div>
 
     <button class="new-chat" id="newChatBtn">
-      <svg><use href="#i-plus"/></svg><span>New chat</span>
+      <svg><use href="#i-plus"/></svg><span id="newChatLabel">New chat</span>
       <span class="kbd">Ctrl+N</span>
     </button>
+
+    <div class="sb-scope-switch" id="sidebarScopeSwitch" data-scope="projects" role="tablist" aria-label="Workspace scope">
+      <span class="sb-scope-thumb" aria-hidden="true"></span>
+      <button type="button" data-scope="quick" role="tab" aria-selected="false" title="Lightweight quick chats without loading heavy project files">Quick Chat</button>
+      <button type="button" data-scope="projects" class="on" role="tab" aria-selected="true" title="Full local workspace projects with files, BOMs, Knowledge Graph &amp; skills">Projects</button>
+    </div>
 
     <div class="sb-search">
       <svg><use href="#i-search"/></svg>
@@ -158,7 +164,7 @@
         <span class="upd-dot" id="updDot" hidden></span>
         <svg><use href="#i-download"/></svg>
         <span id="updBtnLabel">Updates</span>
-        <span class="upd-ver" id="appVersionBadge">v2.0.1</span>
+        <span class="upd-ver" id="appVersionBadge">v2.1.0</span>
       </button>
       <div class="user-row">
         <button class="user-chip" id="openSettingsBtn" title="Endpoint, providers &amp; account settings">
@@ -669,6 +675,7 @@
       <button type="button" data-stab="providers">Providers &amp; API Keys</button>
       <button type="button" data-stab="usage">Usage</button>
       <button type="button" data-stab="tools">Tools</button>
+      <button type="button" data-stab="company">Company &amp; MCP</button>
       <button type="button" data-stab="container">Container</button>
     </div>
     <div class="modal-body">
@@ -959,6 +966,80 @@
           <input type="checkbox" id="setAutoApproveContainer" />
           <span>Auto-execute Copilot code runs automatically (uses selected standard env: Container or Host)</span>
         </label>
+      </div>
+
+      <!-- Tab 6: Company Integration, MCP Servers, Skills & Local Ollama Privacy -->
+      <div class="stab-pane" data-spane="company">
+        <div class="company-card">
+          <div class="company-card-head">
+            <div>
+              <b>Department Profile &amp; Local Privacy</b>
+              <small>Tailor mx-Cowork for Obsolescence Management, Field Service, Technical Sales, or Engineering.</small>
+            </div>
+            <button type="button" class="btn tiny" id="scaffoldCompanyBtn" title="Create COWORK.md, .cowork/mcp.json, .cowork/skills/, templates/, reports/ in active workspace">Scaffold .cowork/</button>
+          </div>
+          <div class="field-row">
+            <label class="field">
+              <span>Company / Division Name</span>
+              <input type="text" id="setCompanyName" placeholder="e.g. FyreFly Industrial Systems" />
+            </label>
+            <label class="field">
+              <span>Department Profile</span>
+              <select id="setDepartmentProfile">
+                <option value="general">General Coworker</option>
+                <option value="engineering">Engineering &amp; Firmware</option>
+                <option value="obsolescence">Obsolescence Management (BOM / SBOM / PCN)</option>
+                <option value="service">Service &amp; After-Sales (RMA / Diagnostics)</option>
+                <option value="sales">Technical Sales &amp; Quoting (RFP / Proposals)</option>
+              </select>
+            </label>
+          </div>
+          <label class="field">
+            <span>Company Policy &amp; Compliance Guardrails</span>
+            <textarea id="setCompanyPolicy" rows="3" placeholder="e.g. Always preserve Excel formulas, never expose internal unit costs in customer quotes, flag RoHS/EOL parts with <180d LTB…"></textarea>
+          </label>
+          <div class="ollama-lock-row">
+            <label class="check-field" style="margin:0;flex:1">
+              <input type="checkbox" id="setLocalOllamaOnly" />
+              <span><b>Local-Only Ollama Mode</b> — keep 100% of company BOMs, pricing &amp; customer data on local Ollama (blocks external cloud endpoints)</span>
+            </label>
+            <button type="button" class="btn tiny" id="quickSwitchOllamaBtn">Use Local Ollama</button>
+          </div>
+        </div>
+
+        <div class="company-card">
+          <div class="company-card-head">
+            <div>
+              <b>MCP Servers (ERP, PLM, CRM, Outlook, Component APIs)</b>
+              <small>Connect stdio or HTTP MCP servers — also auto-loads <code>.cowork/mcp.json</code> from the active project.</small>
+            </div>
+            <button type="button" class="btn tiny" id="refreshMcpBtn">Refresh</button>
+          </div>
+          <div class="mcp-add-grid">
+            <input type="text" id="mcpAddName" placeholder="Server name (e.g. odoo-erp)" />
+            <select id="mcpAddTransport">
+              <option value="http">HTTP URL</option>
+              <option value="stdio">Local stdio</option>
+            </select>
+            <input type="text" id="mcpAddTarget" placeholder="http://localhost:8080/mcp or npx -y @modelcontextprotocol/server-..." />
+            <select id="mcpAddMode">
+              <option value="readonly">Read-Only (Auto)</option>
+              <option value="approval">Write (Approval)</option>
+            </select>
+            <button type="button" class="btn primary tiny" id="mcpAddBtn">+ Add</button>
+          </div>
+          <div class="mcp-list" id="mcpServersList"></div>
+        </div>
+
+        <div class="company-card">
+          <div class="company-card-head">
+            <div>
+              <b>Company Skills &amp; Playbooks</b>
+              <small>Lazy-loaded on demand via <code>load_skill</code> — drop custom <code>SKILL.md</code> packs into <code>.cowork/skills/&lt;name&gt;/</code>.</small>
+            </div>
+          </div>
+          <div class="skills-list" id="companySkillsList"></div>
+        </div>
       </div>
     </div>
     <div class="modal-foot">

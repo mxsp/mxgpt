@@ -789,7 +789,7 @@ async function boot() {
   S.projects = projData?.projects || [];
   S.activeProject = projData?.activeProject || null;
 
-  $('#appVersionBadge').textContent = `v${info.version || '2.0.1'}`;
+  $('#appVersionBadge').textContent = `v${info.version || '2.1.0'}`;
   applyThemeUI(S.settings.theme || 'light');
   setMode(S.settings.defaultMode || 'copilot');
   setThink(S.settings.think || 'low');
@@ -806,6 +806,7 @@ async function boot() {
   $('#ctMount').value = S.settings.containerMountMode || 'rw';
   renderAccountUI();
   renderProjectsList();
+  setSidebarScope(S.settings.sidebarScope || 'projects', false);
   renderWorkspaceUI();
   renderAutoAcceptPill();
 
@@ -1538,13 +1539,41 @@ async function openChat(id) {
   updateSendButtonState();
 }
 
+function setSidebarScope(scope, persist = false) {
+  const sc = scope === 'quick' ? 'quick' : 'projects';
+  S.sidebarScope = sc;
+  const sw = $('#sidebarScopeSwitch');
+  if (sw) {
+    sw.dataset.scope = sc;
+    sw.querySelectorAll('button[data-scope]').forEach((b) => {
+      const on = b.dataset.scope === sc;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+  }
+  const projZone = $('#sbProjectsZone');
+  const chatList = $('#chatList');
+  if (projZone) projZone.hidden = sc === 'quick';
+  if (chatList) chatList.hidden = sc === 'projects';
+  const lbl = $('#newChatLabel');
+  if (lbl) lbl.textContent = sc === 'quick' ? 'New quick chat' : 'New project chat';
+  if (persist) CW.saveSettings({ sidebarScope: sc }).catch(() => {});
+}
+
 function newChat(projectIdOverride = undefined) {
   for (const st of S.activeStreams.values()) st.live = null;
   S.viewingTempStreamId = null;
-  const pid = typeof projectIdOverride === 'string' ? projectIdOverride : undefined;
-  S.chat = pid !== undefined ? { id: null, projectId: pid } : null;
+  let pid;
+  if (typeof projectIdOverride === 'string') {
+    pid = projectIdOverride;
+  } else if (S.sidebarScope === 'quick') {
+    pid = '';
+  } else {
+    pid = S.activeProject?.id || '';
+  }
+  S.chat = { id: null, projectId: pid };
   S.messages = [];
-  $('#chatTitle').textContent = 'New chat';
+  $('#chatTitle').textContent = pid ? 'New project chat' : 'New quick chat';
   renderMessages(true);
   renderSidebarTree();
   updateSendButtonState();
@@ -2984,6 +3013,7 @@ async function sendPrompt(overrideText = null, opts = {}) {
     streamId,
     chatId: targetChatId,
     projectId: targetProjectId,
+    chatScope: targetProjectId ? 'project' : (S.sidebarScope === 'quick' ? 'quick' : 'project'),
     mode: chosenMode,
     think: chosenThink,
     prompt,
@@ -4553,6 +4583,12 @@ function openSettings(initialTab = 'models') {
   $('#setContainerTimeout').value = String(s.containerTimeoutSec || 30);
   $('#setContainerMem').value = String(s.containerMemoryMb || 1024);
   $('#setAutoApproveContainer').checked = !!s.autoApproveContainerRuns;
+  // Tab 6: Company, MCP & Local Ollama Privacy
+  if ($('#setCompanyName')) $('#setCompanyName').value = s.companyName || '';
+  if ($('#setDepartmentProfile')) $('#setDepartmentProfile').value = s.departmentProfile || 'general';
+  if ($('#setCompanyPolicy')) $('#setCompanyPolicy').value = s.companyPolicy || '';
+  if ($('#setLocalOllamaOnly')) $('#setLocalOllamaOnly').checked = !!s.localOllamaOnly;
+  renderCompanyMcpAndSkills();
 
   $('#fetchedModelsWrap').hidden = true;
   if (S.availableModels?.length) renderFetchedModels(S.availableModels);
@@ -4607,8 +4643,103 @@ function collectSettingsForm() {
     containerTimeoutSec: Math.max(5, Math.min(180, Number($('#setContainerTimeout').value) || 30)),
     containerMemoryMb: Math.max(128, Math.min(8192, Number($('#setContainerMem').value) || 1024)),
     autoApproveContainerRuns: $('#setAutoApproveContainer').checked,
+    companyName: $('#setCompanyName')?.value.trim() || '',
+    departmentProfile: $('#setDepartmentProfile')?.value || 'general',
+    companyPolicy: $('#setCompanyPolicy')?.value.trim() || '',
+    localOllamaOnly: Boolean($('#setLocalOllamaOnly')?.checked),
     signedIn: true,
   };
+}
+
+async function renderCompanyMcpAndSkills() {
+  const mcpEl = $('#mcpServersList');
+  const skillsEl = $('#companySkillsList');
+  if (mcpEl && typeof CW.listMcpServers === 'function') {
+    try {
+      const { servers = [] } = await CW.listMcpServers();
+      if (!servers.length) {
+        mcpEl.innerHTML = '<div class="muted-note" style="margin:2px 0">No MCP servers configured yet. Add an HTTP/stdio server above or drop <code>.cowork/mcp.json</code> into your project.</div>';
+      } else {
+        mcpEl.innerHTML = '';
+        for (const srv of servers) {
+          const row = document.createElement('div');
+          row.className = 'mcp-row';
+          const target = srv.transport === 'http' ? srv.url : [srv.command, ...(srv.args || [])].join(' ');
+          row.innerHTML = `
+            <div class="mcp-meta">
+              <div><b>${esc(srv.name)}</b> <span class="exec-pill">${esc(srv.transport)}</span> <span class="exec-pill">${srv.mode === 'approval' ? 'Approval' : 'Read-Only'}</span>${srv.source === 'workspace' ? ' <span class="exec-pill">workspace</span>' : ''}</div>
+              <small title="${esc(target)}">${esc(target)}</small>
+            </div>
+            <div class="mcp-actions">
+              <span class="exec-pill" data-mcp-status></span>
+              <button type="button" class="btn tiny" data-mcp-test>Test</button>
+              ${srv.source === 'settings' ? `<button type="button" class="btn tiny" data-mcp-toggle>${srv.enabled ? 'On' : 'Off'}</button><button type="button" class="btn tiny danger" data-mcp-del>×</button>` : ''}
+            </div>`;
+          const statusEl = row.querySelector('[data-mcp-status]');
+          statusEl.hidden = true;
+          row.querySelector('[data-mcp-test]').onclick = async () => {
+            statusEl.hidden = false;
+            statusEl.textContent = 'Testing…';
+            try {
+              const r = await CW.testMcpServer(srv);
+              statusEl.textContent = r.ok ? `✓ ${r.tools.length} tools` : `✗ Error`;
+              statusEl.title = r.ok ? r.tools.map((t) => t.toolName).join(', ') : (r.error || 'Failed');
+              if (!r.ok) toast(`MCP ${srv.name}: ${r.error}`, 4000);
+            } catch (e) {
+              statusEl.textContent = '✗ Error';
+              toast(e.message, 4000);
+            }
+          };
+          const togBtn = row.querySelector('[data-mcp-toggle]');
+          if (togBtn) {
+            togBtn.onclick = async () => {
+              const list = (S.settings?.mcpServers || []).map((x) => x.id === srv.id ? { ...x, enabled: !x.enabled } : x);
+              const d = await CW.saveSettings({ mcpServers: list });
+              S.settings = d.settings;
+              renderCompanyMcpAndSkills();
+            };
+          }
+          const delBtn = row.querySelector('[data-mcp-del]');
+          if (delBtn) {
+            delBtn.onclick = async () => {
+              const list = (S.settings?.mcpServers || []).filter((x) => x.id !== srv.id);
+              const d = await CW.saveSettings({ mcpServers: list });
+              S.settings = d.settings;
+              renderCompanyMcpAndSkills();
+            };
+          }
+          mcpEl.appendChild(row);
+        }
+      }
+    } catch {}
+  }
+
+  if (skillsEl && typeof CW.listCompanySkills === 'function') {
+    try {
+      const { skills = [] } = await CW.listCompanySkills();
+      skillsEl.innerHTML = '';
+      for (const sk of skills) {
+        const row = document.createElement('div');
+        row.className = 'skill-row';
+        row.innerHTML = `
+          <div class="skill-meta">
+            <div><span class="dept-badge d-${esc(sk.department)}">${esc(sk.department)}</span><b>${esc(sk.name)}</b> <span class="exec-pill">${esc(sk.source)}</span></div>
+            <small>${esc(sk.description)}</small>
+          </div>
+          <label class="check-field" style="margin:0;flex:none">
+            <input type="checkbox" ${sk.enabled ? 'checked' : ''} />
+          </label>`;
+        row.querySelector('input').onchange = async (e) => {
+          const cur = new Set(S.settings?.disabledSkills || []);
+          if (e.target.checked) cur.delete(sk.id);
+          else cur.add(sk.id);
+          const d = await CW.saveSettings({ disabledSkills: [...cur] });
+          S.settings = d.settings;
+        };
+        skillsEl.appendChild(row);
+      }
+    } catch {}
+  }
 }
 
 // ---- Gimel-style Built-in Updater
@@ -4780,6 +4911,58 @@ async function doLogout() {
 $('#collapseBtn').onclick = () => { $('#sidebar').classList.add('collapsed'); $('#expandBtn').hidden = false; };
 $('#expandBtn').onclick = () => { $('#sidebar').classList.remove('collapsed'); $('#expandBtn').hidden = true; };
 $('#newChatBtn').onclick = () => newChat();
+if ($('#sidebarScopeSwitch')) {
+  $('#sidebarScopeSwitch').querySelectorAll('button[data-scope]').forEach((btn) => {
+    btn.onclick = () => setSidebarScope(btn.dataset.scope, true);
+  });
+}
+if ($('#mcpAddBtn')) {
+  $('#mcpAddBtn').onclick = async () => {
+    const name = $('#mcpAddName').value.trim();
+    const transport = $('#mcpAddTransport').value || 'http';
+    const target = $('#mcpAddTarget').value.trim();
+    const mode = $('#mcpAddMode').value || 'readonly';
+    if (!name || !target) { toast('Enter server name and URL or command'); return; }
+    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || `mcp_${Date.now()}`;
+    const entry = transport === 'http'
+      ? { id, name, transport: 'http', url: target, mode, enabled: true }
+      : { id, name, transport: 'stdio', command: target.split(/\s+/)[0], args: target.split(/\s+/).slice(1), mode, enabled: true };
+    const list = [...(S.settings?.mcpServers || []).filter((x) => x.id !== id), entry];
+    const d = await CW.saveSettings({ mcpServers: list });
+    S.settings = d.settings;
+    $('#mcpAddName').value = '';
+    $('#mcpAddTarget').value = '';
+    renderCompanyMcpAndSkills();
+    toast(`Added MCP server "${name}"`);
+  };
+}
+if ($('#refreshMcpBtn')) {
+  $('#refreshMcpBtn').onclick = async () => {
+    await CW.clearMcpCache?.();
+    renderCompanyMcpAndSkills();
+    toast('Refreshed MCP servers');
+  };
+}
+if ($('#scaffoldCompanyBtn')) {
+  $('#scaffoldCompanyBtn').onclick = async () => {
+    try {
+      const dept = $('#setDepartmentProfile')?.value || 'obsolescence';
+      const r = await CW.scaffoldCompanyWorkspace({ department: dept });
+      loadFiles('');
+      renderCompanyMcpAndSkills();
+      toast(r.created?.length ? `Created: ${r.created.join(', ')}` : '.cowork/ structure already exists');
+    } catch (e) { toast(e.message, 4000); }
+  };
+}
+if ($('#quickSwitchOllamaBtn')) {
+  $('#quickSwitchOllamaBtn').onclick = () => {
+    $('#setEndpointType').value = 'ollama';
+    $('#setEndpointUrl').value = 'http://localhost:11434';
+    $('#setLocalOllamaOnly').checked = true;
+    selectProviderPreset('ollama', false);
+    toast('Configured for Local Ollama (http://localhost:11434) — click Save Settings');
+  };
+}
 $('#chatSearch').oninput = (e) => { S.chatSearch = e.target.value; renderSidebarTree(); };
 $('#themeBtn').onclick = toggleTheme;
 $('#openSettingsBtn').onclick = () => openSettings('models');
@@ -6059,7 +6242,7 @@ projZoneDrop.addEventListener('drop', async (e) => {
 boot().catch((e) => toast(`Startup error: ${e.message}`, 5000));
 
 /* ============================================================================
- * Integrated Live Browser Pane + AI Browser Tools Bridge (v2.0.1)
+ * Integrated Live Browser Pane + AI Browser Tools Bridge (v2.1.0)
  * ============================================================================ */
 (() => {
   const wv = document.getElementById('browserWebview');
