@@ -892,7 +892,7 @@ async function boot() {
   S.projects = projData?.projects || [];
   S.activeProject = projData?.activeProject || null;
 
-  $('#appVersionBadge').textContent = `v${info.version || '3.0.0'}`;
+  $('#appVersionBadge').textContent = `v${info.version || '3.0.1'}`;
   applyThemeUI(S.settings.theme || 'light');
   setMode(S.settings.defaultMode || 'copilot');
   setThink(S.settings.think || 'low');
@@ -6830,7 +6830,7 @@ projZoneDrop.addEventListener('drop', async (e) => {
 boot().catch((e) => toast(`Startup error: ${e.message}`, 5000));
 
 /* ============================================================================
- * Integrated Live Browser Pane + AI Browser Tools Bridge (v3.0.0)
+ * Integrated Live Browser Pane + AI Browser Tools Bridge (v3.0.1)
  * ============================================================================ */
 (() => {
   const wv = document.getElementById('browserWebview');
