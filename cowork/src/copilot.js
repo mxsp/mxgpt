@@ -2100,7 +2100,7 @@ async function runCoworkTurn({
   }
   const guardModel = (m, fallback) => {
     const clean = String(m || fallback || '').trim();
-    if (!cfg.overboostEnabled && /^opencode-go\//i.test(clean)) {
+    if (!cfg.overboostEnabled && /^(?:prov:)?opencode-go\//i.test(clean)) {
       return fallback;
     }
     return clean;

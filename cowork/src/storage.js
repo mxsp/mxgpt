@@ -307,21 +307,42 @@ function deleteResearch(id) {
   return next.length !== all.length;
 }
 
-// ---- File Undo Log
-function listUndo() {
+// ---- File Undo Log (Project-Specific)
+function listUndo(filter = null) {
   const arr = readJson(UNDO_FILE, []);
-  return Array.isArray(arr) ? arr : [];
+  const list = Array.isArray(arr) ? arr : [];
+  if (!filter || (!filter.projectId && !filter.workspace)) return list;
+  const targetProj = String(filter.projectId || '').trim();
+  const targetWs = filter.workspace ? path.resolve(String(filter.workspace)) : '';
+  return list.filter((u) => {
+    if (targetProj && u.projectId) return u.projectId === targetProj;
+    if (targetWs && u.workspace) {
+      try { return path.resolve(String(u.workspace)) === targetWs; } catch { return false; }
+    }
+    return !targetProj && !targetWs;
+  });
 }
 
 function pushUndo(entry) {
-  const all = listUndo();
-  all.unshift({ id: newId('undo'), ts: Date.now(), ...entry });
-  writeJson(UNDO_FILE, all.slice(0, 100));
-  return all[0];
+  const arr = readJson(UNDO_FILE, []);
+  const list = Array.isArray(arr) ? arr : [];
+  const s = getSettings();
+  const workspace = entry?.workspace ? path.resolve(String(entry.workspace)) : (s.workspace ? path.resolve(String(s.workspace)) : '');
+  const item = {
+    id: newId('undo'),
+    ts: Date.now(),
+    projectId: entry?.projectId !== undefined ? String(entry.projectId || '') : String(s.activeProjectId || ''),
+    ...entry,
+    workspace,
+  };
+  list.unshift(item);
+  writeJson(UNDO_FILE, list.slice(0, 200));
+  return item;
 }
 
 function popUndo(id) {
-  const all = listUndo();
+  const arr = readJson(UNDO_FILE, []);
+  const all = Array.isArray(arr) ? arr : [];
   const idx = all.findIndex((x) => x.id === id);
   if (idx < 0) return null;
   const [entry] = all.splice(idx, 1);

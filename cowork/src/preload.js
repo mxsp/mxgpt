@@ -88,6 +88,16 @@ contextBridge.exposeInMainWorld('cowork', {
   executeFileAction: (action) => ipcRenderer.invoke('files:action', action),
   listUndo: () => ipcRenderer.invoke('files:undoList'),
   undoFileAction: (id) => ipcRenderer.invoke('files:undo', id),
+
+  // Project-Specific Git Change Tree & Subagent Branching
+  gitTree: (opts) => ipcRenderer.invoke('git:tree', opts || {}),
+  gitInit: () => ipcRenderer.invoke('git:init'),
+  gitCommit: (opts) => ipcRenderer.invoke('git:commit', opts || {}),
+  gitDiff: (hash) => ipcRenderer.invoke('git:diff', hash || ''),
+  gitCheckout: (ref) => ipcRenderer.invoke('git:checkout', ref),
+  gitRevert: (hash) => ipcRenderer.invoke('git:revert', hash),
+  gitCreateBranch: (opts) => ipcRenderer.invoke('git:branch', opts || {}),
+  gitMergeBranch: (branchName) => ipcRenderer.invoke('git:merge', branchName),
   pinDroppedFiles: (files) => {
     const paths = [];
     for (const f of files || []) {

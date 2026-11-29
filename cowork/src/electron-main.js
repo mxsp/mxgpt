@@ -28,6 +28,7 @@ const updater = require('./updater');
 const containerRunner = require('./container-runner');
 const knowledgeGraph = require('./knowledge-graph');
 const localTools = require('./local-tools');
+const gitTree = require('./git-tree');
 const diffEngine = require('./diff-engine');
 const officeExport = require('./office-export');
 const docIndex = require('./doc-index');
@@ -930,8 +931,60 @@ function registerIpc() {
   ipcMain.handle('files:search', (_, opts) => localFiles.searchFiles(opts || {}));
   ipcMain.handle('files:overview', (_, relPath) => localFiles.folderOverview(relPath || ''));
   ipcMain.handle('files:action', (_, action) => localFiles.executeFileAction(action));
-  ipcMain.handle('files:undoList', () => ({ history: storage.listUndo() }));
+  ipcMain.handle('files:undoList', () => {
+    const activeProject = storage.getActiveProject();
+    const workspace = activeProject?.path || localFiles.getWorkspace();
+    return {
+      projectId: activeProject?.id || '',
+      projectName: activeProject?.name || path.basename(workspace),
+      workspace,
+      history: storage.listUndo({ projectId: activeProject?.id || '', workspace }),
+    };
+  });
   ipcMain.handle('files:undo', (_, id) => localFiles.undoFileAction(id));
+
+  // ---- Project-Specific Git Change Tree & Subagent Branching
+  const getActiveGitContext = () => {
+    const activeProject = storage.getActiveProject();
+    const workspace = activeProject?.path || localFiles.getWorkspace();
+    return {
+      workspace,
+      projectId: activeProject?.id || '',
+      projectName: activeProject?.name || path.basename(workspace),
+    };
+  };
+  ipcMain.handle('git:tree', (_, opts) => {
+    const ctx = getActiveGitContext();
+    return gitTree.getTree(ctx.workspace, { limit: opts?.limit || 60, projectId: ctx.projectId, projectName: ctx.projectName });
+  });
+  ipcMain.handle('git:init', () => {
+    const ctx = getActiveGitContext();
+    return gitTree.initRepo(ctx.workspace, { projectName: ctx.projectName });
+  });
+  ipcMain.handle('git:commit', (_, opts) => {
+    const ctx = getActiveGitContext();
+    return gitTree.checkpoint(ctx.workspace, opts || {});
+  });
+  ipcMain.handle('git:diff', (_, hash) => {
+    const ctx = getActiveGitContext();
+    return gitTree.getCommitDiff(ctx.workspace, hash || '');
+  });
+  ipcMain.handle('git:checkout', (_, ref) => {
+    const ctx = getActiveGitContext();
+    return gitTree.checkoutRef(ctx.workspace, ref);
+  });
+  ipcMain.handle('git:revert', (_, hash) => {
+    const ctx = getActiveGitContext();
+    return gitTree.revertCommit(ctx.workspace, hash);
+  });
+  ipcMain.handle('git:branch', (_, opts) => {
+    const ctx = getActiveGitContext();
+    return gitTree.createBranch(ctx.workspace, opts || {});
+  });
+  ipcMain.handle('git:merge', (_, branchName) => {
+    const ctx = getActiveGitContext();
+    return gitTree.mergeBranch(ctx.workspace, branchName);
+  });
   ipcMain.handle('files:pinDropped', (_, absPaths) => {
     const root = localFiles.getWorkspace();
     const pinned = [];

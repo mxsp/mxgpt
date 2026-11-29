@@ -521,16 +521,30 @@ function getActiveModelForMode(m = S.mode) {
   return s.smartModel || 'inkling-2-mini:latest';
 }
 
+function isFyreFlyGoModel(m) {
+  return m?.badge === 'FyreFly Go' || m?.badgeKind === 'go' || m?.providerId === 'opencode-go' || /^(?:prov:)?opencode-go\//i.test(m?.name || '');
+}
+function isNebiusModel(m) {
+  return /nebius/i.test(m?.providerId || '') || /nebius/i.test(m?.name || '') || /eu-west2/i.test(m?.badge || m?.region || '');
+}
+function isLocalFyreFlyModel(m) {
+  return m?.badge === 'FyreFlyL' || m?.badgeKind === 'local' || (!m?.cloud && !/^(?:prov:|opencode-go\/)/i.test(m?.name || ''));
+}
+
 function renderAvailableModelsDropdown() {
   const sel = $('#activeModelSelect');
   const dl = $('#availableModelsList');
+  const overboost = Boolean(S.settings?.overboostEnabled);
   const current = getActiveModelForMode(S.mode);
-  const visible = Array.isArray(S.availableModels) ? S.availableModels : [];
+  const raw = Array.isArray(S.availableModels) ? S.availableModels : [];
+  const visible = overboost
+    ? raw.filter((m) => isLocalFyreFlyModel(m) || isNebiusModel(m) || isFyreFlyGoModel(m))
+    : raw.filter((m) => isLocalFyreFlyModel(m) || isNebiusModel(m));
 
   const formatOptLabel = (m) => {
-    const baseBadge = m.badge || (m.cloud ? 'FyreFly Cloud' : 'FyreFlyL');
+    const baseBadge = isFyreFlyGoModel(m) ? 'FyreFly Go' : (m.badge || (m.cloud ? 'FyreFly Cloud' : 'FyreFlyL'));
     const tag = m.tierBadge ? `${baseBadge} · ${m.tierBadge}` : baseBadge;
-    const short = (m.displayName || m.name).replace(/\s*·\s*OpenCode Go$/i, '');
+    const short = (m.displayName || m.name).replace(/\s*·\s*(?:OpenCode Go|FyreFly Go)$/i, '');
     return `[${tag}] ${short}`;
   };
 
@@ -540,9 +554,9 @@ function renderAvailableModelsDropdown() {
   if (!sel) return;
 
   sel.innerHTML = '';
-  const localModels = visible.filter((m) => m.badgeKind === 'local' || (!m.cloud && !/^(?:prov:|opencode-go\/)/i.test(m.name || '')));
-  const regionModels = visible.filter((m) => m.badgeKind === 'region' || (m.cloud && !/opencode/i.test(m.providerId || '') && !/^opencode-go\//i.test(m.name || '')));
-  const goModels = visible.filter((m) => m.badgeKind === 'go' || /opencode/i.test(m.providerId || '') || /^opencode-go\//i.test(m.name || ''));
+  const localModels = visible.filter(isLocalFyreFlyModel);
+  const regionModels = visible.filter((m) => !isLocalFyreFlyModel(m) && isNebiusModel(m));
+  const goModels = overboost ? visible.filter(isFyreFlyGoModel) : [];
 
   const addOptions = (parent, list) => {
     for (const m of list) {
@@ -562,13 +576,13 @@ function renderAvailableModelsDropdown() {
   if (regionModels.length) {
     const regions = [...new Set(regionModels.map((m) => m.badge || 'FyreFly(eu-west2)'))].join(', ');
     const g = document.createElement('optgroup');
-    g.label = `${regions} · Nebius / Cloud`;
+    g.label = `${regions} · Nebius`;
     addOptions(g, regionModels);
     sel.appendChild(g);
   }
   if (goModels.length) {
     const g = document.createElement('optgroup');
-    g.label = 'FyreFly Go · OpenCode Go (Auto-Synced)';
+    g.label = '⚡ FyreFly Go';
     addOptions(g, goModels);
     sel.appendChild(g);
   }
@@ -796,7 +810,7 @@ async function boot() {
   S.projects = projData?.projects || [];
   S.activeProject = projData?.activeProject || null;
 
-  $('#appVersionBadge').textContent = `v${info.version || '2.2.0'}`;
+  $('#appVersionBadge').textContent = `v${info.version || '2.3.0'}`;
   applyThemeUI(S.settings.theme || 'light');
   setMode(S.settings.defaultMode || 'copilot');
   setThink(S.settings.think || 'low');
@@ -1206,28 +1220,33 @@ function renderProjectsList() {
     const isOpen = S.expandedProjects.has(p.id) || Boolean(q && projChats.length);
 
     const group = document.createElement('div');
-    group.className = 'proj-group' + (isOpen ? ' open' : '');
+    group.className = 'proj-group' + (isOpen ? ' open' : '') + (active ? ' active' : '');
+    group.style.setProperty('--proj-color', p.color || '#c96442');
     group.draggable = true;
     group.dataset.projId = p.id;
 
     const row = document.createElement('div');
     row.className = 'proj-item' + (active ? ' active' : '');
-    const badges = [
-      p.graphStats?.fileCount ? `${p.graphStats.fileCount} files` : p.path.split(/[\\/]/).slice(-1)[0],
-      (p.autoAcceptEdits && p.autoRunContainer) ? 'auto' : (p.autoAcceptEdits ? 'auto-edit' : (p.autoRunContainer ? 'auto-run' : '')),
-      p.codeExecutionTarget === 'host' ? 'host' : '',
-    ].filter(Boolean).join(' · ');
+    const folderLabel = p.path.split(/[\\/]/).slice(-1)[0] || p.path;
+    const pills = [
+      p.graphStats?.fileCount ? `<span class="proj-mini-pill">${p.graphStats.fileCount} files</span>` : `<span class="proj-mini-pill" title="${esc(p.path)}">${esc(folderLabel)}</span>`,
+      (p.autoAcceptEdits && p.autoRunContainer) ? '<span class="proj-mini-pill accent">auto</span>' : (p.autoAcceptEdits ? '<span class="proj-mini-pill accent">auto-edit</span>' : ''),
+      p.codeExecutionTarget === 'host' ? '<span class="proj-mini-pill">host</span>' : '',
+    ].filter(Boolean).join('');
 
     row.innerHTML = `
       <span class="proj-chev"><svg><use href="#i-chevron-right"/></svg></span>
       <span class="proj-dot" style="background:${esc(p.color || '#c96442')}"></span>
       <span class="proj-meta">
         <span class="proj-name" title="${esc(p.path)}">${esc(p.name)}</span>
-        <span class="proj-sub">${esc(badges)}</span>
       </span>
       <span class="proj-cnt" title="${projChats.length} chat(s)">${projChats.length}</span>
       <button type="button" class="proj-act-btn" data-pact="newchat" title="New chat inside ${esc(p.name)}"><svg><use href="#i-plus"/></svg></button>
       <button type="button" class="proj-act-btn" data-pact="settings" title="Project workspace settings"><svg><use href="#i-settings"/></svg></button>`;
+
+    const badgeRow = document.createElement('div');
+    badgeRow.className = 'proj-badge-row';
+    badgeRow.innerHTML = pills;
 
     row.onclick = (e) => {
       if (e.target.closest('.proj-act-btn')) return;
@@ -1303,7 +1322,7 @@ function renderProjectsList() {
       }
     }
 
-    group.append(row, chatsWrap);
+    group.append(row, badgeRow, chatsWrap);
     list.appendChild(group);
   }
 }
@@ -1336,6 +1355,7 @@ async function selectProjectById(id, quiet = false) {
     loadOfficeQuickStrip();
     loadTasks();
     loadKbStats();
+    loadUndo();
 
     if (r.cachedGraph) {
       S.graphData = r.cachedGraph;
@@ -3875,29 +3895,275 @@ async function quickResearch() {
   }
 }
 
-// ---- Undo Log
-async function loadUndo() {
-  const d = await CW.listUndo();
-  S.undo = d.history || [];
-  const cnt = $('#undoCount');
-  cnt.textContent = String(S.undo.length);
-  cnt.hidden = S.undo.length === 0;
-  const list = $('#undoList');
-  list.innerHTML = S.undo.length ? '' : '<div class="muted-note">No file operations recorded yet.</div>';
-  for (const u of S.undo) {
-    const card = document.createElement('div');
-    card.className = 'saved-card';
-    card.innerHTML = `<div class="sc-row"><b>${esc(u.summary)}</b><button class="btn tiny">Undo</button></div><small>${new Date(u.ts).toLocaleString()}</small>`;
-    card.querySelector('button').onclick = async () => {
-      try {
-        const r = await CW.undoFileAction(u.id);
-        toast(r.summary);
+// ---- Project Git Change Tree & Project-Specific File Undo
+const GIT_LANE_COLORS = ['#c96442', '#2563eb', '#7c3aed', '#16a34a', '#d97706', '#0891b2', '#db2777', '#65a30d'];
+
+function renderGitDiffText(diffText) {
+  return String(diffText || '').split('\n').map((line) => {
+    const safe = esc(line);
+    if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff ')) return `<span class="git-diff-hunk">${safe}</span>`;
+    if (line.startsWith('@@')) return `<span class="git-diff-hunk">${safe}</span>`;
+    if (line.startsWith('+')) return `<span class="git-diff-add">${safe}</span>`;
+    if (line.startsWith('-')) return `<span class="git-diff-del">${safe}</span>`;
+    return `${safe}\n`;
+  }).join('');
+}
+
+async function openGitDiff(ref, label) {
+  const box = $('#gitDiffBox');
+  const pre = $('#gitDiffPre');
+  const title = $('#gitDiffTitle');
+  if (!box || !pre) return;
+  title.textContent = label || `Diff: ${ref}`;
+  pre.textContent = 'Loading diff…';
+  box.hidden = false;
+  try {
+    const r = await CW.gitDiff(ref);
+    pre.innerHTML = renderGitDiffText(r.diff || '(No diff)');
+  } catch (e) {
+    pre.textContent = `Failed to load diff: ${e.message}`;
+  }
+}
+
+function buildCommitLaneSvg(commit, laneCount) {
+  const colW = 14;
+  const h = 48;
+  const midY = 24;
+  const cols = Math.max(laneCount || 1, (commit.lane || 0) + 1);
+  const w = Math.max(24, cols * colW + 10);
+  const cx = (lane) => 9 + lane * colW;
+  const colColor = (idx) => GIT_LANE_COLORS[Math.abs(Number(idx || 0)) % GIT_LANE_COLORS.length];
+
+  let shapes = '';
+  // Pass-through vertical lines
+  for (const pt of commit.passThrough || []) {
+    const x = cx(pt.lane);
+    shapes += `<line x1="${x}" y1="0" x2="${x}" y2="${h}" stroke="${colColor(pt.colorIdx)}" stroke-width="2" stroke-opacity="0.7"/>`;
+  }
+  // Incoming lines from top into this commit's lane
+  const myX = cx(commit.lane || 0);
+  const myCol = colColor(commit.colorIdx);
+  if (!commit.isHead) {
+    shapes += `<line x1="${myX}" y1="0" x2="${myX}" y2="${midY}" stroke="${myCol}" stroke-width="2"/>`;
+  }
+  for (const inLane of commit.incomingLanes || []) {
+    const ix = cx(inLane);
+    shapes += `<path d="M${ix},0 C${ix},${midY * 0.65} ${myX},${midY * 0.45} ${myX},${midY}" fill="none" stroke="${colColor(inLane)}" stroke-width="2"/>`;
+  }
+  // Outgoing edges to parent commits
+  for (const e of commit.edges || []) {
+    const x1 = cx(e.fromLane);
+    const x2 = cx(e.toLane);
+    const ec = colColor(e.colorIdx);
+    if (x1 === x2) {
+      shapes += `<line x1="${x1}" y1="${midY}" x2="${x2}" y2="${h}" stroke="${ec}" stroke-width="2"/>`;
+    } else {
+      shapes += `<path d="M${x1},${midY} C${x1},${midY + 14} ${x2},${midY + 8} ${x2},${h}" fill="none" stroke="${ec}" stroke-width="2"/>`;
+    }
+  }
+  // Commit node circle (double ring for HEAD or merge)
+  if (commit.isHead) {
+    shapes += `<circle cx="${myX}" cy="${midY}" r="5.5" fill="var(--bg-elev)" stroke="${myCol}" stroke-width="2.4"/>`;
+    shapes += `<circle cx="${myX}" cy="${midY}" r="2.6" fill="${myCol}"/>`;
+  } else if (commit.isMerge) {
+    shapes += `<circle cx="${myX}" cy="${midY}" r="4.8" fill="var(--bg-elev)" stroke="${myCol}" stroke-width="2.2"/>`;
+  } else {
+    shapes += `<circle cx="${myX}" cy="${midY}" r="4" fill="${myCol}"/>`;
+  }
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${shapes}</svg>`;
+}
+
+function wireGitTreeControlsOnce() {
+  if (S._gitWired) return;
+  S._gitWired = true;
+  $('#gitInitBtn')?.addEventListener('click', async () => {
+    try {
+      await CW.gitInit();
+      toast('Initialized project Git Change Tree');
+      loadUndo();
+    } catch (e) { toast(e.message); }
+  });
+  $('#gitCommitBtn')?.addEventListener('click', async () => {
+    const input = $('#gitCommitMsg');
+    const msg = (input?.value || '').trim() || 'Manual checkpoint';
+    try {
+      const r = await CW.gitCommit({ message: msg, agent: 'user' });
+      if (r.skipped) toast(r.reason || 'Nothing to commit');
+      else {
+        if (input) input.value = '';
+        toast(`Committed ${r.hash || ''}`);
         loadUndo();
-        if (S.editor) openFileInEditor(S.editor.path);
-        else loadFiles(S.cwd);
-      } catch (e) { toast(e.message); }
-    };
-    list.appendChild(card);
+      }
+    } catch (e) { toast(e.message); }
+  });
+  $('#gitWorkingDiffBtn')?.addEventListener('click', () => openGitDiff('WORKING', 'Uncommitted Working Tree Diff'));
+  $('#gitDiffCloseBtn')?.addEventListener('click', () => { $('#gitDiffBox').hidden = true; });
+  $('#gitNewBranchBtn')?.addEventListener('click', async () => {
+    const name = window.prompt('New branch name (prefix with "subagent/" for an agent lane):', `subagent/work-${Date.now().toString(36).slice(-3)}`);
+    if (!name || !name.trim()) return;
+    try {
+      const r = await CW.gitCreateBranch({ name: name.trim(), checkout: true });
+      toast(`Switched to branch ${r.branch}`);
+      loadUndo();
+    } catch (e) { toast(e.message); }
+  });
+}
+
+async function loadUndo() {
+  wireGitTreeControlsOnce();
+  const [tree, d] = await Promise.all([
+    CW.gitTree({ limit: 60 }).catch(() => ({ isRepo: false, workingTree: { dirtyCount: 0 }, commits: [], branches: [] })),
+    CW.listUndo().catch(() => ({ history: [] })),
+  ]);
+  S.gitTree = tree;
+  S.undo = d.history || [];
+
+  const dirtyCount = tree?.workingTree?.dirtyCount || 0;
+  const badgeVal = tree?.isRepo ? dirtyCount : S.undo.length;
+  const cnt = $('#undoCount');
+  if (cnt) {
+    cnt.textContent = String(badgeVal);
+    cnt.hidden = badgeVal === 0;
+  }
+  const qCnt = $('#quickUndoCnt');
+  if (qCnt) qCnt.textContent = String(S.undo.length);
+
+  // Project scope header
+  const projName = tree?.projectName || S.activeProject?.name || d?.projectName || 'Workspace';
+  if ($('#gitProjectLabel')) $('#gitProjectLabel').textContent = projName;
+  const brPill = $('#gitBranchPill');
+  if (brPill) {
+    brPill.textContent = tree?.currentBranch || 'main';
+    brPill.hidden = !tree?.isRepo;
+  }
+  if ($('#gitNewBranchBtn')) $('#gitNewBranchBtn').hidden = !tree?.isRepo;
+  if ($('#gitInitCard')) $('#gitInitCard').hidden = Boolean(tree?.isRepo);
+
+  // Branches bar (shows main + subagent/* lanes with Switch / Merge)
+  const brBar = $('#gitBranchBar');
+  if (brBar) {
+    if (!tree?.isRepo || !(tree.branches || []).length) {
+      brBar.hidden = true;
+      brBar.innerHTML = '';
+    } else {
+      brBar.hidden = false;
+      brBar.innerHTML = '';
+      for (const br of tree.branches) {
+        const chip = document.createElement('div');
+        chip.className = 'git-br-chip' + (br.isCurrent ? ' current' : '') + (br.isSubagent ? ' subagent' : '');
+        chip.innerHTML = `<span>${esc(br.name)}</span>`;
+        if (!br.isCurrent) {
+          const sw = document.createElement('button');
+          sw.textContent = 'Switch';
+          sw.onclick = async () => {
+            try { await CW.gitCheckout(br.name); toast(`Switched to ${br.name}`); loadUndo(); loadFiles(S.cwd); }
+            catch (e) { toast(e.message); }
+          };
+          const mg = document.createElement('button');
+          mg.textContent = 'Merge';
+          mg.title = `Merge ${br.name} into ${tree.currentBranch}`;
+          mg.onclick = async () => {
+            try { const r = await CW.gitMergeBranch(br.name); toast(r.summary || `Merged ${br.name}`); loadUndo(); loadFiles(S.cwd); }
+            catch (e) { toast(e.message); }
+          };
+          chip.append(sw, mg);
+        }
+        brBar.appendChild(chip);
+      }
+    }
+  }
+
+  // Working tree uncommitted changes card
+  const dirtyCard = $('#gitDirtyCard');
+  if (dirtyCard) {
+    if (!tree?.isRepo || dirtyCount === 0) {
+      dirtyCard.hidden = true;
+    } else {
+      dirtyCard.hidden = false;
+      $('#gitDirtyTitle').textContent = `${dirtyCount} uncommitted change${dirtyCount === 1 ? '' : 's'} on ${tree.currentBranch}`;
+      const wt = tree.workingTree;
+      const allDirty = [
+        ...(wt.staged || []).map((f) => ({ st: f.status, path: f.path })),
+        ...(wt.unstaged || []).map((f) => ({ st: f.status, path: f.path })),
+        ...(wt.untracked || []).map((f) => ({ st: 'U', path: f.path })),
+      ];
+      $('#gitDirtyFiles').innerHTML = allDirty.slice(0, 30).map((f) => {
+        const cls = f.st === 'D' ? 'st-d' : (f.st === 'A' || f.st === 'U' ? 'st-a' : 'st-m');
+        return `<div class="git-dirty-file"><span class="git-st-badge ${cls}">${esc(f.st)}</span><span>${esc(f.path)}</span></div>`;
+      }).join('');
+    }
+  }
+
+  // Visual Multi-Lane SVG Git Commit Tree
+  const treeWrap = $('#gitTreeWrap');
+  const treeList = $('#gitTreeList');
+  if (treeWrap && treeList) {
+    if (!tree?.isRepo) {
+      treeWrap.hidden = true;
+    } else {
+      treeWrap.hidden = false;
+      treeList.innerHTML = (tree.commits || []).length ? '' : '<div class="muted-note" style="padding:12px">No commits in this project yet.</div>';
+      for (const c of tree.commits || []) {
+        const row = document.createElement('div');
+        row.className = 'git-tree-row' + (c.isHead ? ' head' : '');
+        const refPills = (c.refs || []).map((ref) => {
+          const isSub = /^(subagent|agent|pi|pacific)\//i.test(ref);
+          return `<span class="git-ref-pill${isSub ? ' subagent' : ''}">${esc(ref)}</span>`;
+        }).join('');
+        const agentPill = c.agent ? `<span class="git-agent-pill">${esc(c.agent)}</span>` : '';
+        const cleanSubject = String(c.subject || '').replace(/^\[[a-z0-9_.:-]+\]\s*/i, '');
+        row.innerHTML = `
+          <div class="git-svg-col">${buildCommitLaneSvg(c, tree.laneCount)}</div>
+          <div class="git-commit-body">
+            <div class="git-commit-top">
+              ${refPills}${agentPill}
+              <span class="git-commit-msg" title="${esc(c.subject)}">${esc(cleanSubject || c.subject)}</span>
+            </div>
+            <div class="git-commit-meta">
+              <span class="git-hash">${esc(c.shortHash)}</span>
+              <span>${esc(c.author)}</span>
+              <span>${new Date(c.ts).toLocaleString()}</span>
+              <div class="git-commit-acts">
+                <button class="btn tiny" data-act="diff">Diff</button>
+                <button class="btn tiny" data-act="revert" title="Safely revert this commit">Revert</button>
+              </div>
+            </div>
+          </div>`;
+        row.querySelector('[data-act="diff"]').onclick = () => openGitDiff(c.hash, `Commit ${c.shortHash} — ${cleanSubject}`);
+        row.querySelector('[data-act="revert"]').onclick = async () => {
+          if (!confirm(`Safely revert commit ${c.shortHash} (${cleanSubject})?`)) return;
+          try {
+            const r = await CW.gitRevert(c.hash);
+            toast(r.summary || `Reverted ${c.shortHash}`);
+            loadUndo();
+            if (S.editor) openFileInEditor(S.editor.path);
+            else loadFiles(S.cwd);
+          } catch (e) { toast(e.message); }
+        };
+        treeList.appendChild(row);
+      }
+    }
+  }
+
+  // Project-Specific Quick File Undo list
+  const list = $('#undoList');
+  if (list) {
+    list.innerHTML = S.undo.length ? '' : '<div class="muted-note">No single-file undo snapshots for this project yet.</div>';
+    for (const u of S.undo) {
+      const card = document.createElement('div');
+      card.className = 'saved-card';
+      card.innerHTML = `<div class="sc-row"><b>${esc(u.summary)}</b><button class="btn tiny">Undo</button></div><small>${new Date(u.ts).toLocaleString()}</small>`;
+      card.querySelector('button').onclick = async () => {
+        try {
+          const r = await CW.undoFileAction(u.id);
+          toast(r.summary);
+          loadUndo();
+          if (S.editor) openFileInEditor(S.editor.path);
+          else loadFiles(S.cwd);
+        } catch (e) { toast(e.message); }
+      };
+      list.appendChild(card);
+    }
   }
 }
 
@@ -4277,7 +4543,12 @@ function renderFetchedModels(models) {
     S.availableModels = models;
     renderAvailableModelsDropdown();
   }
-  const shown = Array.isArray(models) ? models : [];
+  const overboost = Boolean(S.settings?.overboostEnabled);
+  const shown = (Array.isArray(models) ? models : []).filter((m) =>
+    overboost
+      ? (isLocalFyreFlyModel(m) || isNebiusModel(m) || isFyreFlyGoModel(m))
+      : (isLocalFyreFlyModel(m) || isNebiusModel(m))
+  );
   if (!shown.length) { wrap.hidden = true; return; }
   wrap.hidden = false;
   list.innerHTML = '';
@@ -4285,8 +4556,9 @@ function renderFetchedModels(models) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'fm-pill';
-    const bKind = m.badgeKind || (m.cloud ? 'region' : 'local');
-    const badgeHtml = m.badge ? `<span class="ff-badge ff-${esc(bKind)}">${esc(m.badge)}</span>` : '';
+    const bKind = isFyreFlyGoModel(m) ? 'go' : (m.badgeKind || (m.cloud ? 'region' : 'local'));
+    const bLabel = isFyreFlyGoModel(m) ? 'FyreFly Go' : (m.badge || (m.cloud ? 'FyreFly(eu-west2)' : 'FyreFlyL'));
+    const badgeHtml = `<span class="ff-badge ff-${esc(bKind)}">${esc(bLabel)}</span>`;
     const tierHtml = m.tierBadge ? `<span class="ff-badge ff-tier-${esc(m.tierBadge.toLowerCase())}">${esc(m.tierBadge)}</span>` : '';
     btn.innerHTML = `${badgeHtml}${tierHtml}<span>${esc(m.displayName || m.name)}</span>`;
     btn.onclick = () => {
@@ -5287,7 +5559,7 @@ async function handleUnlockOverboost() {
     msg.className = 'ob-msg ok';
     msg.textContent = `⚡ Overboost unlocked! ${S.availableModels.length} models available & all token limits removed.`;
     msg.hidden = false;
-    toast('⚡ Overboost unlocked — OpenCode Go models enabled & limits removed!');
+    toast('⚡ Overboost unlocked — FyreFly Go models enabled & limits removed!');
   } catch (e) {
     msg.className = 'ob-msg';
     msg.textContent = e.message || 'Incorrect Overboost password';
@@ -5316,7 +5588,7 @@ $('#overboostLockBtn').onclick = async () => {
     $('#modeHint').textContent = modeHintText(S.mode);
     const msg = $('#overboostMsg');
     msg.className = 'ob-msg';
-    msg.textContent = 'Overboost disabled — OpenCode Go models hidden & standard token limits active.';
+    msg.textContent = 'Overboost disabled — FyreFly Go models hidden & standard token limits active.';
     msg.hidden = false;
     toast('Overboost disabled');
   } catch (e) {
@@ -6317,7 +6589,7 @@ projZoneDrop.addEventListener('drop', async (e) => {
 boot().catch((e) => toast(`Startup error: ${e.message}`, 5000));
 
 /* ============================================================================
- * Integrated Live Browser Pane + AI Browser Tools Bridge (v2.2.0)
+ * Integrated Live Browser Pane + AI Browser Tools Bridge (v2.3.0)
  * ============================================================================ */
 (() => {
   const wv = document.getElementById('browserWebview');

@@ -31,7 +31,7 @@ const PRESETS = {
     },
   },
   'opencode-go': {
-    name: 'OpenCode Go',
+    name: 'FyreFly Go',
     baseUrl: 'https://opencode.ai/zen/go/v1',
     badge: 'FyreFly Go',
     autoFetchModels: true,

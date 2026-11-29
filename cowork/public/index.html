@@ -39,6 +39,7 @@
   <symbol id="i-agents" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M12 7.5V12M12 12L7.5 16M12 12l4.5 4"/></symbol>
   <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 016.5 17H20M4 19.5V5a2.5 2.5 0 012.5-2.5H20v19H6.5A2.5 2.5 0 014 19.5z"/></symbol>
   <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 010 11H11"/></symbol>
+  <symbol id="i-git-branch" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5c0 4-3 5-6 5H9a3 3 0 00-3 3"/></symbol>
   <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5M9 10.76a2 2 0 01-1.11 1.79l-1.78.9A2 2 0 005 15.24V16h14v-.76a2 2 0 00-1.11-1.79l-1.78-.9A2 2 0 0115 10.76V7a1 1 0 011-1 2 2 0 000-4H8a2 2 0 000 4 1 1 0 011 1z"/></symbol>
   <symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></symbol>
   <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
@@ -164,7 +165,7 @@
         <span class="upd-dot" id="updDot" hidden></span>
         <svg><use href="#i-download"/></svg>
         <span id="updBtnLabel">Updates</span>
-        <span class="upd-ver" id="appVersionBadge">v2.2.0</span>
+        <span class="upd-ver" id="appVersionBadge">v2.3.0</span>
       </button>
       <div class="user-row">
         <button class="user-chip" id="openSettingsBtn" title="Endpoint, providers &amp; account settings">
@@ -187,7 +188,7 @@
         <span id="chatTitle">New chat</span>
         <span class="model-pill" id="topModel">Copilot</span>
         <select class="model-select" id="activeModelSelect" title="Select available model for the active mode"></select>
-        <span class="overboost-badge" id="overboostTopBadge" hidden title="Overboost Active — OpenCode Go models unlocked &amp; all token limits removed">⚡ Overboost</span>
+        <span class="overboost-badge" id="overboostTopBadge" hidden title="Overboost Active — FyreFly Go models unlocked &amp; all token limits removed">⚡ Overboost</span>
         <button class="persona-pill" id="wsTopPill" title="Active project / OS folder — click to browse OS files">
           <svg><use href="#i-folder"/></svg>
           <span id="wsTopLabel">Documents</span>
@@ -203,7 +204,7 @@
         <button class="ghost-btn" data-panel="container" title="Isolated Docker/Podman Container Code Execution"><svg><use href="#i-box"/></svg><span>Container</span></button>
         <button class="ghost-btn" data-panel="notes" title="Project Tasks, Action Items, Memory Notes &amp; Quick Local Tools"><svg><use href="#i-book"/></svg><span>Tasks</span></button>
         <button class="ghost-btn" data-panel="research" title="Web &amp; Wikipedia research desk"><svg><use href="#i-globe"/></svg><span>Research</span></button>
-        <button class="ghost-btn" data-panel="undo" title="Undo local file edits &amp; actions"><svg><use href="#i-undo"/></svg><span>Undo</span><span class="badge-cnt" id="undoCount" hidden>0</span></button>
+        <button class="ghost-btn" data-panel="undo" title="Project Git Change Tree, Subagent Branches &amp; File Undo"><svg><use href="#i-git-branch"/></svg><span>Changes</span><span class="badge-cnt" id="undoCount" hidden>0</span></button>
         <button class="icon-btn" id="themeBtn" title="Toggle theme"><svg id="themeIcon"><use href="#i-moon"/></svg></button>
       </div>
     </header>
@@ -645,15 +646,64 @@
         </div>
       </section>
 
-      <!-- Undo Log Pane -->
+      <!-- Project Git Change Tree & Undo Pane -->
       <section class="pane" data-pane="undo">
-        <div class="pane-pad">
+        <div class="pane-pad git-pane">
           <div class="pane-head-row">
-            <span class="sb-label" style="padding:0">Local File Undo History</span>
-            <button class="btn tiny" id="refreshUndoBtn">Refresh</button>
+            <div class="git-head-title">
+              <span class="sb-label" style="padding:0">Project Git Tree</span>
+              <span class="git-proj-pill" id="gitProjectLabel">Workspace</span>
+              <span class="git-branch-pill" id="gitBranchPill" hidden>main</span>
+            </div>
+            <div class="git-head-actions">
+              <button class="btn tiny" id="gitNewBranchBtn" title="Create a new Git or subagent branch" hidden>+ Branch</button>
+              <button class="btn tiny" id="refreshUndoBtn">Refresh</button>
+            </div>
           </div>
-          <p class="muted-note">Every AI or manual file edit, creation, rename, move, and soft-delete (<code>.mx-cowork-trash</code>) can be reversed in one click.</p>
-          <div class="saved-list" id="undoList"></div>
+
+          <!-- Not a Git repo yet -->
+          <div class="git-init-card" id="gitInitCard" hidden>
+            <b>Git Change Tree is not initialized for this project</b>
+            <p class="muted-note" style="margin:4px 0 10px">Initialize a local project-specific Git repository so every Copilot, Pi Coder, and subagent edit is tracked on a visual branch tree with diffs, merges, and safe reverts.</p>
+            <button class="btn tiny primary" id="gitInitBtn">Initialize Project Git Tree</button>
+          </div>
+
+          <!-- Branch Switcher / Subagent Lanes -->
+          <div class="git-branches-bar" id="gitBranchBar" hidden></div>
+
+          <!-- Uncommitted Working Tree Changes -->
+          <div class="git-dirty-card" id="gitDirtyCard" hidden>
+            <div class="git-dirty-head">
+              <b id="gitDirtyTitle">Uncommitted changes</b>
+              <button class="btn tiny" id="gitWorkingDiffBtn">View Diff</button>
+            </div>
+            <div class="git-dirty-files" id="gitDirtyFiles"></div>
+            <div class="git-commit-row">
+              <input id="gitCommitMsg" type="text" placeholder="Commit message (e.g. Refine dashboard layout)…" />
+              <button class="btn tiny primary" id="gitCommitBtn">Commit</button>
+            </div>
+          </div>
+
+          <!-- Visual Multi-Lane SVG Git Tree -->
+          <div class="git-tree-wrap" id="gitTreeWrap" hidden>
+            <div class="git-tree-list" id="gitTreeList"></div>
+          </div>
+
+          <!-- Inline Unified Diff Viewer -->
+          <div class="git-diff-box" id="gitDiffBox" hidden>
+            <div class="git-diff-head">
+              <b id="gitDiffTitle">Diff</b>
+              <button class="btn tiny" id="gitDiffCloseBtn">Close</button>
+            </div>
+            <pre class="git-diff-pre" id="gitDiffPre"></pre>
+          </div>
+
+          <!-- Project-Specific Quick File Undo (fallback / single-file rollback) -->
+          <details class="git-undo-details" id="gitUndoDetails">
+            <summary>Quick File Undo (Project-Specific) <span class="badge-cnt" id="quickUndoCnt">0</span></summary>
+            <p class="muted-note" style="margin:6px 0">Single-file snapshots recorded for this project only.</p>
+            <div class="saved-list" id="undoList"></div>
+          </details>
         </div>
       </section>
     </div>
@@ -747,7 +797,7 @@
           <div class="ob-head">
             <div>
               <b>⚡ Overboost</b>
-              <small id="overboostDesc">Password-protected mode that unlocks OpenCode Go cloud models and removes all token usage limits.</small>
+              <small id="overboostDesc">Password-protected mode that unlocks FyreFly Go cloud models and removes all token usage limits.</small>
             </div>
             <span class="badge-pill" id="overboostStatusBadge">Locked</span>
           </div>
@@ -756,7 +806,7 @@
             <button type="button" class="btn primary" id="overboostUnlockBtn">Unlock Overboost</button>
           </div>
           <div class="row-gap" id="overboostActiveRow" hidden>
-            <span class="muted-note" style="margin:0;flex:1">⚡ Energy active — all OpenCode Go models enabled &amp; all token limits removed.</span>
+            <span class="muted-note" style="margin:0;flex:1">⚡ Energy active — all FyreFly Go models enabled &amp; all token limits removed.</span>
             <button type="button" class="btn danger" id="overboostLockBtn">Disable Overboost</button>
           </div>
           <div class="ob-msg" id="overboostMsg" hidden></div>

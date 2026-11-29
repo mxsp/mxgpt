@@ -33,14 +33,14 @@ const PROVIDER_PRESETS = [
   },
   {
     id: 'opencode_go',
-    label: 'OpenCode Go',
-    badge: 'Go',
+    label: 'FyreFly Go',
+    badge: 'FyreFly Go',
     endpointType: 'openai',
     endpointUrl: 'https://opencode.ai/zen/go/v1',
     fastModel: 'glm-5.3-flash',
     smartModel: 'deepseek-v4.1-flash',
     authMode: 'apikey',
-    hint: 'OpenCode Go (direct https://opencode.ai/zen/go/v1 — or sign in to https://max.fyreflysystems.de to use the proxied OpenCode Go models with no extra key).',
+    hint: 'FyreFly Go (sign in to https://max.fyreflysystems.de and enable Overboost to use proxied FyreFly Go models with no extra key).',
   },
   {
     id: 'openai',
@@ -364,22 +364,28 @@ async function testConnection(overrideCfg = null) {
   const data = await res.json();
   const overboost = Boolean(saved.overboostEnabled);
   const rawModels = Array.isArray(data.models) ? data.models : [];
+  const isFyreFlyGo = (m) => m.badge === 'FyreFly Go' || m.badgeKind === 'go' || m.providerId === 'opencode-go' || /^(?:prov:)?opencode-go\//i.test(m.name || '');
+  const isNebius = (m) => /nebius/i.test(m.providerId || '') || /nebius/i.test(m.name || '') || /eu-west2/i.test(m.badge || m.region || '');
+  const isLocal = (m) => m.badge === 'FyreFlyL' || m.badgeKind === 'local' || !m.cloud;
+  const visibleModels = overboost
+    ? rawModels.filter((m) => isLocal(m) || isNebius(m) || isFyreFlyGo(m))
+    : rawModels.filter((m) => isLocal(m) || isNebius(m));
   return {
     ok: true,
     endpointType: 'mxgpt',
     endpointUrl: cfg.endpointUrl,
     latencyMs: Date.now() - t0,
     overboost,
-    models: rawModels.map((m) => ({
+    models: visibleModels.map((m) => ({
       name: m.name,
       displayName: m.displayName || m.name,
       mode: m.mode || '',
       params: m.params || '',
       providerId: m.providerId || '',
-      providerName: m.providerName || '',
+      providerName: isFyreFlyGo(m) ? 'FyreFly Go' : (m.providerName || ''),
       region: m.region || '',
-      badge: m.badge || (m.cloud ? (/opencode/i.test(m.providerId || '') ? 'FyreFly Go' : `FyreFly(${m.region || m.providerName || 'Cloud'})`) : 'FyreFlyL'),
-      badgeKind: m.badgeKind || (m.cloud ? (/opencode/i.test(m.providerId || '') ? 'go' : 'region') : 'local'),
+      badge: isFyreFlyGo(m) ? 'FyreFly Go' : (m.badge || (m.cloud ? `FyreFly(${m.region || m.providerName || 'Cloud'})` : 'FyreFlyL')),
+      badgeKind: isFyreFlyGo(m) ? 'go' : (m.badgeKind || (m.cloud ? 'region' : 'local')),
       tierBadge: m.tierBadge || '',
       cloud: Boolean(m.cloud),
     })),

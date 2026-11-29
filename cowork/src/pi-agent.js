@@ -17,6 +17,7 @@ const { execFile, spawn } = require('child_process');
 const endpoint = require('./endpoint');
 const localFiles = require('./local-files');
 const containerRunner = require('./container-runner');
+const gitTree = require('./git-tree');
 const storage = require('./storage');
 
 const PI_BUILTIN_TOOLS = [
@@ -431,16 +432,32 @@ async function runPiCodingSubagent({
       });
     }
 
+    // Auto-record a project-specific Git checkpoint when Pi updated files in a Git repo
+    let gitCommit = null;
+    try {
+      if (workspace && (result.touchedFiles?.length > 0 || result.engine === 'cli')) {
+        const cp = await gitTree.checkpoint(workspace, {
+          agent: 'pi-agent',
+          message: String(task || 'Pi coding edits').slice(0, 96),
+          files: result.touchedFiles?.length ? result.touchedFiles : [],
+        });
+        if (cp?.ok && !cp.skipped) {
+          gitCommit = cp;
+          onEvent?.('git_tree_updated', { hash: cp.hash, agent: 'pi-agent', message: cp.message });
+        }
+      }
+    } catch {}
+
     const elapsedMs = Date.now() - startedAt;
     onEvent?.('worker_done', {
       id,
       ok: true,
       elapsedMs,
-      summary: `Pi (${result.engine}): ${result.touchedFiles?.length ? `${result.touchedFiles.length} file(s) updated` : 'completed'}`,
+      summary: `Pi (${result.engine}): ${result.touchedFiles?.length ? `${result.touchedFiles.length} file(s) updated` : 'completed'}${gitCommit?.hash ? ` · git ${gitCommit.hash}` : ''}`,
       brief: result.summary.slice(0, 3000),
       citations: (result.touchedFiles || []).map((p) => ({ type: 'file', title: p, path: p })),
     });
-    return { ...result, elapsedMs };
+    return { ...result, gitCommit, elapsedMs };
   } catch (err) {
     const elapsedMs = Date.now() - startedAt;
     onEvent?.('worker_done', {
