@@ -483,6 +483,14 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .ask-opt-btn:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
 .ask-custom-row { display: flex; gap: 6px; }
 .ask-custom-row input { flex: 1; height: 30px; padding: 0 9px; font-size: 12px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--bg); color: var(--text); }
+
+/* FyreFly Model Origin & Tier Badges (FyreFlyL, FyreFly(region), FyreFly Go, Test, Secure) */
+.ff-badge { display: inline-flex; align-items: center; font-size: 9.5px; font-weight: 700; letter-spacing: .03em; padding: 1px 6px; border-radius: 999px; margin-right: 4px; vertical-align: middle; }
+.ff-badge.ff-local { background: color-mix(in srgb, #16a34a 15%, transparent); color: #15803d; }
+.ff-badge.ff-region { background: color-mix(in srgb, #2563eb 15%, transparent); color: #2563eb; }
+.ff-badge.ff-go { background: color-mix(in srgb, #7c3aed 15%, transparent); color: #7c3aed; }
+.ff-badge.ff-tier-test { background: color-mix(in srgb, #d97706 16%, transparent); color: #b45309; }
+.ff-badge.ff-tier-secure { background: color-mix(in srgb, #059669 18%, transparent); color: #047857; }
 .mode-seg button svg { width: 12px; height: 12px; opacity: .75; }
 .mode-seg button:hover { color: var(--text); }
 .mode-seg button.on { color: var(--accent-ink); }

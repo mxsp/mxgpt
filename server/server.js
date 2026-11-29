@@ -246,7 +246,7 @@ async function allModels() {
   const modes = [];
   for (const [key, def] of Object.entries(config.LOCAL_MODES)) {
     const m = byName.get(def.model);
-    if (m) modes.push({ ...m, mode: key, modeLabel: def.label, modeHint: def.hint, displayName: `${def.label} — ${def.hint}` });
+    if (m) modes.push({ ...m, mode: key, modeLabel: def.label, modeHint: def.hint, badge: 'FyreFlyL', badgeKind: 'local', tierBadge: '', displayName: `${def.label} — ${def.hint}` });
     else modes.push({
       name: def.model,
       params: def.hint,
@@ -256,6 +256,9 @@ async function allModels() {
       mode: key,
       modeLabel: def.label,
       modeHint: def.hint,
+      badge: 'FyreFlyL',
+      badgeKind: 'local',
+      tierBadge: '',
       displayName: `${def.label} — ${def.hint}`,
     });
   }
@@ -1105,6 +1108,67 @@ async function route(req, res) {
     catch (e) { return json(res, 502, { error: e.message }); }
   }
 
+  // ---- Manual trigger to sync auto-fetch cloud providers (e.g. OpenCode Go)
+  if (pathname === '/api/providers/sync' && method === 'POST') {
+    try {
+      const synced = await providers.syncAutoFetchProviders();
+      return json(res, 200, { ok: true, synced, models: await allModels() });
+    } catch (e) {
+      return json(res, 502, { error: e.message });
+    }
+  }
+
+  // ---- Unified OpenAI-compatible proxy for all server-managed cloud providers (Nebius, OpenCode Go, etc.)
+  if (pathname === '/api/proxy/v1/chat/completions' && method === 'POST') {
+    const body = await readBody(req);
+    if (!body || typeof body !== 'object') return json(res, 400, { error: 'Invalid JSON body' });
+    let rawModel = String(body.model || '').trim();
+    if (/^opencode-go\//i.test(rawModel)) {
+      rawModel = `prov:opencode-go/${rawModel.replace(/^opencode-go\//i, '')}`;
+    }
+    const resolved = providers.resolve(rawModel);
+    if (!resolved || !resolved.provider) {
+      return json(res, 404, { error: `Unknown or disabled provider model: ${body.model}` });
+    }
+    const prov = resolved.provider;
+    const base = String(prov.baseUrl || '').replace(/\/+$/, '');
+    const upstreamHeaders = { 'content-type': 'application/json' };
+    if (prov.apiKey) upstreamHeaders.authorization = `Bearer ${prov.apiKey}`;
+    if (/opencode/i.test(base)) upstreamHeaders['x-opencode-session'] = 'mxgpt-proxy';
+
+    const upstreamBody = { ...body, model: resolved.model };
+    const ctrl = new AbortController();
+    req.on('close', () => { if (!res.writableEnded) ctrl.abort(); });
+
+    try {
+      const up = await fetch(`${base}/chat/completions`, {
+        method: 'POST',
+        headers: upstreamHeaders,
+        body: JSON.stringify(upstreamBody),
+        signal: ctrl.signal,
+      });
+      const ct = up.headers.get('content-type') || (upstreamBody.stream ? 'text/event-stream; charset=utf-8' : 'application/json');
+      res.writeHead(up.status, {
+        'content-type': ct,
+        'cache-control': 'no-cache',
+        'x-accel-buffering': 'no',
+      });
+      if (!up.body) return res.end();
+      const reader = up.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) res.write(Buffer.from(value));
+      }
+      return res.end();
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+      if (!res.headersSent) return json(res, 502, { error: `Upstream proxy failed: ${e.message}` });
+      try { res.end(); } catch {}
+      return;
+    }
+  }
+
   // ---- settings
   if (pathname === '/api/settings' && method === 'GET') {
     const cfg = config.readConfig();
@@ -1631,6 +1695,7 @@ if (require.main === module) {
     console.log(`  ollama:    ${config.OLLAMA_URL}`);
     console.log(`  sandbox:   ${config.SANDBOX ? 'yes (public container)' : 'no (host)'}`);
     console.log(`  browser:   ${HAS_PLAYWRIGHT ? 'live + reader' : 'reader only'}\n`);
+    providers.startPeriodicModelSync(15 * 60 * 1000);
     setTimeout(async () => {
       for (const p of providers.list()) {
         if (!p.enabled || p.models.length) continue;

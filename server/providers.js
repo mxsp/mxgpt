@@ -9,9 +9,32 @@ const PREFIX = 'prov:';
 const KEY = crypto.scryptSync(SECRET, 'mxgpt-provider-keys', 32);
 
 const PRESETS = {
+  'nebius-eu-west2': {
+    name: 'Nebius Token Factory (eu-west2)',
+    baseUrl: 'https://api.tokenfactory.eu-west2.nebius.com/v1',
+    region: 'eu-west2',
+    badge: 'FyreFly(eu-west2)',
+    docs: 'https://studio.nebius.ai/',
+    models: [
+      'thinkingmachines/Inkling-2-Small',
+      'dedicated/thinkingmachines/Inkling-2-Small-dedicated-LSkCzU',
+    ],
+    modelMeta: {
+      'thinkingmachines/Inkling-2-Small': {
+        displayName: 'Inkling-2-Small',
+        tierBadge: 'Test',
+      },
+      'dedicated/thinkingmachines/Inkling-2-Small-dedicated-LSkCzU': {
+        displayName: 'Inkling-2-Small Dedicated',
+        tierBadge: 'Secure',
+      },
+    },
+  },
   'opencode-go': {
     name: 'OpenCode Go',
     baseUrl: 'https://opencode.ai/zen/go/v1',
+    badge: 'FyreFly Go',
+    autoFetchModels: true,
     docs: 'https://opencode.ai/docs/console/go/',
     modelsUrl: 'https://opencode.ai/inference/go/v1/models',
     models: ['deepseek-v4.1-flash', 'deepseek-v4-pro', 'glm-5.3-flash', 'kimi-k2.7-code', 'mimo-v2.5-pro', 'grok-4.7', 'gpt-6-luna', 'claude-haiku-5-5', 'gemini-4-argon', 'qwen3.7-max'],
@@ -86,13 +109,26 @@ function keyHint(key) {
   return `••••${key.slice(-4)}`;
 }
 
+function inferProviderBadge(p) {
+  if (p.badge) return p.badge;
+  if (/opencode[- ]?go/i.test(p.id || '') || /opencode\.ai\/zen\/go/i.test(p.baseUrl || '')) return 'FyreFly Go';
+  if (p.region) return `FyreFly(${p.region})`;
+  const regM = String(p.baseUrl || '').match(/\b(eu-[a-z0-9-]+|us-[a-z0-9-]+|ap-[a-z0-9-]+)\b/i);
+  if (regM) return `FyreFly(${regM[1].toLowerCase()})`;
+  return `FyreFly(${p.name || p.id || 'Cloud'})`;
+}
+
 function publicView(p) {
   const key = decrypt(p.apiKey);
   return {
     id: p.id,
     name: p.name,
     baseUrl: p.baseUrl,
+    region: p.region || '',
+    badge: inferProviderBadge(p),
+    autoFetchModels: Boolean(p.autoFetchModels),
     models: p.models || [],
+    modelMeta: p.modelMeta || {},
     modelsUrl: p.modelsUrl || '',
     enabled: p.enabled !== false,
     hasKey: !!key,
@@ -101,6 +137,7 @@ function publicView(p) {
     created: p.created,
     updated: p.updated,
     lastCheck: p.lastCheck || null,
+    lastSync: p.lastSync || null,
   };
 }
 
@@ -118,17 +155,22 @@ function getWithKey(id) {
   return { ...p, apiKey: decrypt(p.apiKey) };
 }
 
-function create({ name, baseUrl, apiKey = '', models = [], modelsUrl = '', noKey = false }) {
+function create({ id: explicitId = '', name, baseUrl, apiKey = '', models = [], modelMeta = {}, modelsUrl = '', region = '', badge = '', autoFetchModels = false, noKey = false }) {
   if (!name || !baseUrl) throw Object.assign(new Error('Name and base URL are required'), { status: 400 });
   const data = load();
   const now = Date.now();
+  const cleanId = explicitId ? String(explicitId).toLowerCase().replace(/[^a-z0-9-]+/g, '-') : slug(name);
   const p = {
-    id: slug(name),
+    id: data.providers.some((x) => x.id === cleanId) ? slug(name) : cleanId,
     name: String(name).slice(0, 60),
     baseUrl: normalizeBase(baseUrl),
+    region: String(region || '').slice(0, 32),
+    badge: String(badge || '').slice(0, 40),
+    autoFetchModels: Boolean(autoFetchModels),
     apiKey: encrypt(apiKey),
     modelsUrl: modelsUrl ? normalizeBase(modelsUrl) : '',
     models: cleanModels(models),
+    modelMeta: modelMeta && typeof modelMeta === 'object' ? modelMeta : {},
     noKey: !!noKey,
     enabled: true,
     created: now,
@@ -159,8 +201,13 @@ function update(id, patch) {
   if (patch.apiKey !== undefined && patch.apiKey !== '') p.apiKey = encrypt(patch.apiKey);
   if (patch.clearKey) p.apiKey = '';
   if (patch.models !== undefined) p.models = cleanModels(patch.models);
+  if (patch.modelMeta !== undefined && patch.modelMeta && typeof patch.modelMeta === 'object') p.modelMeta = patch.modelMeta;
+  if (patch.region !== undefined) p.region = String(patch.region || '').slice(0, 32);
+  if (patch.badge !== undefined) p.badge = String(patch.badge || '').slice(0, 40);
+  if (patch.autoFetchModels !== undefined) p.autoFetchModels = Boolean(patch.autoFetchModels);
   if (patch.modelsUrl !== undefined) p.modelsUrl = patch.modelsUrl ? normalizeBase(patch.modelsUrl) : '';
   if (patch.enabled !== undefined) p.enabled = !!patch.enabled;
+  if (patch.lastSync !== undefined) p.lastSync = patch.lastSync;
   p.updated = Date.now();
   save(data);
   return publicView(p);
@@ -247,15 +294,23 @@ function modelEntries() {
   const out = [];
   for (const p of load().providers) {
     if (p.enabled === false) continue;
+    const provBadge = inferProviderBadge(p);
+    const isGo = provBadge === 'FyreFly Go' || /opencode/i.test(p.id || '');
+    const metaMap = p.modelMeta && typeof p.modelMeta === 'object' ? p.modelMeta : {};
     for (const m of p.models || []) {
+      const mm = metaMap[m] || {};
       out.push({
         name: `${PREFIX}${p.id}/${m}`,
-        displayName: m,
+        displayName: mm.displayName || m,
         providerId: p.id,
         providerName: p.name,
+        region: p.region || '',
+        badge: provBadge,
+        badgeKind: isGo ? 'go' : 'region',
+        tierBadge: mm.tierBadge || '',
         cloud: true,
         family: p.name,
-        params: 'cloud',
+        params: mm.tierBadge || (p.region ? p.region : 'cloud'),
         quant: '',
         context: 0,
         capabilities: ['completion', 'tools'],
@@ -265,7 +320,39 @@ function modelEntries() {
   return out;
 }
 
+async function syncAutoFetchProviders() {
+  const data = load();
+  let updatedCount = 0;
+  for (const raw of data.providers) {
+    if (raw.enabled === false) continue;
+    const shouldAuto = raw.autoFetchModels || /^opencode-go$/i.test(raw.id);
+    if (!shouldAuto) continue;
+    const withKey = { ...raw, apiKey: decrypt(raw.apiKey) };
+    try {
+      const fresh = await fetchModels(withKey);
+      if (fresh.length) {
+        update(raw.id, { models: fresh, lastSync: Date.now() });
+        updatedCount++;
+        console.log(`[providers:sync] ${raw.id}: synced ${fresh.length} models`);
+      }
+    } catch (e) {
+      console.warn(`[providers:sync] ${raw.id} failed: ${e.message}`);
+    }
+  }
+  return updatedCount;
+}
+
+let syncTimer = null;
+function startPeriodicModelSync(intervalMs = 15 * 60 * 1000) {
+  if (syncTimer) return;
+  // Initial sync shortly after boot
+  setTimeout(() => { syncAutoFetchProviders().catch(() => {}); }, 2500);
+  syncTimer = setInterval(() => { syncAutoFetchProviders().catch(() => {}); }, Math.max(60000, intervalMs));
+  syncTimer.unref?.();
+}
+
 module.exports = {
   PRESETS, list, get, getWithKey, create, update, remove,
   fetchModels, test, resolve, modelEntries, PREFIX, publicView,
+  inferProviderBadge, syncAutoFetchProviders, startPeriodicModelSync,
 };

@@ -364,22 +364,23 @@ async function testConnection(overrideCfg = null) {
   const data = await res.json();
   const overboost = Boolean(saved.overboostEnabled);
   const rawModels = Array.isArray(data.models) ? data.models : [];
-  const filteredModels = overboost
-    ? rawModels
-    : rawModels.filter((m) => !(/^opencode-go\//i.test(m.name || '') || m.providerId === 'opencode-go'));
   return {
     ok: true,
     endpointType: 'mxgpt',
     endpointUrl: cfg.endpointUrl,
     latencyMs: Date.now() - t0,
     overboost,
-    models: filteredModels.map((m) => ({
+    models: rawModels.map((m) => ({
       name: m.name,
       displayName: m.displayName || m.name,
       mode: m.mode || '',
       params: m.params || '',
       providerId: m.providerId || '',
       providerName: m.providerName || '',
+      region: m.region || '',
+      badge: m.badge || (m.cloud ? (/opencode/i.test(m.providerId || '') ? 'FyreFly Go' : `FyreFly(${m.region || m.providerName || 'Cloud'})`) : 'FyreFlyL'),
+      badgeKind: m.badgeKind || (m.cloud ? (/opencode/i.test(m.providerId || '') ? 'go' : 'region') : 'local'),
+      tierBadge: m.tierBadge || '',
       cloud: Boolean(m.cloud),
     })),
   };
@@ -460,10 +461,10 @@ async function chatCompletion({
       onEvent,
     });
   }
-  // Models prefixed with "opencode-go/" on mx-GPT route through the proxied /opencode/v1 endpoint on max.fyreflysystems.de
-  if (/^opencode-go\//i.test(chosenModel)) {
-    return chatViaMxgptOpencodeProxy(cfg, {
-      model: chosenModel.replace(/^opencode-go\//i, ''),
+  // Models managed on the server (prov:<id>/<model> or opencode-go/<model>) route through the unified proxy on max.fyreflysystems.de
+  if (/^(?:prov:|opencode-go\/)/i.test(chosenModel)) {
+    return chatViaMxgptUnifiedProxy(cfg, {
+      model: chosenModel,
       systemPrompt,
       messages,
       images: cleanImages,
@@ -963,6 +964,122 @@ async function chatViaOllama(cfg, { model, systemPrompt, messages, images = [], 
     model,
     elapsedMs: Date.now() - t0,
     usage: { promptTokens, evalTokens, tokensPerSec },
+  };
+}
+
+async function chatViaMxgptUnifiedProxy(cfg, { model, systemPrompt, messages, images = [], tools = [], toolChoice = 'auto', think = 'off', signal, onEvent }) {
+  const fullMsgs = buildOpenAIMessages(systemPrompt, messages, images);
+  const body = {
+    model,
+    messages: fullMsgs,
+    stream: true,
+    temperature: 0.4,
+  };
+  if (Array.isArray(tools) && tools.length) {
+    body.tools = tools;
+    body.tool_choice = toolChoice || 'auto';
+  }
+  if (think && think !== 'off') {
+    body.reasoning_effort = think === 'max' ? 'high' : think;
+  }
+
+  const t0 = Date.now();
+  const doPost = (payload) => mxgptFetch(cfg, '/api/proxy/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+
+  let res = await doPost(body);
+  if (!res.ok && (res.status === 400 || res.status === 422) && (body.reasoning_effort || body.tools)) {
+    const retryBody = { ...body };
+    delete retryBody.reasoning_effort;
+    res = await doPost(retryBody);
+    if (!res.ok && (res.status === 400 || res.status === 422) && retryBody.tools) {
+      delete retryBody.tools;
+      delete retryBody.tool_choice;
+      retryBody.messages = flattenToolMessages(retryBody.messages);
+      res = await doPost(retryBody);
+    }
+  }
+  if (!res.ok) {
+    const txt = (await res.text().catch(() => '')).slice(0, 350);
+    throw new Error(`FyreFly Proxy HTTP ${res.status}: ${txt || res.statusText}`);
+  }
+
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  let content = '';
+  let thinking = '';
+  const rawToolCalls = [];
+  let promptTokens = 0;
+  let evalTokens = 0;
+
+  const processLine = (line) => {
+    const t = line.trim();
+    if (!t || !t.startsWith('data:')) return;
+    const payload = t.slice(5).trim();
+    if (!payload || payload === '[DONE]') return;
+    let obj;
+    try { obj = JSON.parse(payload); } catch { return; }
+    if (obj.error) throw new Error(obj.error.message || JSON.stringify(obj.error));
+    const delta = obj.choices?.[0]?.delta || obj.choices?.[0]?.message || {};
+    const r = delta.reasoning_content || delta.reasoning || delta.thinking || '';
+    if (r) {
+      thinking += r;
+      onEvent?.({ type: 'thinking', delta: r });
+    }
+    const c = typeof delta.content === 'string' ? delta.content : '';
+    if (c) {
+      content += c;
+      onEvent?.({ type: 'text', delta: c });
+    }
+    if (Array.isArray(delta.tool_calls)) {
+      for (const [i, tc] of delta.tool_calls.entries()) {
+        const idx = tc.index ?? i;
+        rawToolCalls[idx] = rawToolCalls[idx] || { id: '', name: '', arguments: '' };
+        if (tc.id) rawToolCalls[idx].id = tc.id;
+        if (tc.function?.name) rawToolCalls[idx].name += tc.function.name;
+        if (tc.function?.arguments) rawToolCalls[idx].arguments += tc.function.arguments;
+      }
+    }
+    if (obj.usage) {
+      promptTokens = obj.usage.prompt_tokens || promptTokens;
+      evalTokens = obj.usage.completion_tokens || evalTokens;
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      processLine(buf.slice(0, nl));
+      buf = buf.slice(nl + 1);
+    }
+  }
+  if (buf.trim()) processLine(buf);
+
+  const toolCalls = rawToolCalls.filter((c) => c && c.name).map((c, i) => ({
+    id: c.id || `tc_${Date.now().toString(36)}_${i}`,
+    name: c.name,
+    args: safeParseToolArgs(c.arguments),
+  }));
+
+  const elapsedMs = Date.now() - t0;
+  const sec = Math.max(0.05, elapsedMs / 1000);
+  const estTokens = evalTokens || Math.round((content.length + thinking.length) / 4);
+  const tokensPerSec = estTokens > 0 ? Number((estTokens / sec).toFixed(1)) : 0;
+  return {
+    content: content.trim(),
+    thinking: thinking.trim(),
+    toolCalls,
+    model,
+    elapsedMs,
+    usage: { promptTokens, evalTokens: estTokens, tokensPerSec },
   };
 }
 

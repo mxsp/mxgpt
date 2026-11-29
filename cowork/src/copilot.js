@@ -2233,7 +2233,7 @@ async function runCoworkTurn({
     : '';
   const artifactHint = `When creating interactive dashboards, web apps, charts, diagrams, or visual UI mockups, output a complete self-contained fenced \`\`\`html, \`\`\`svg, \`\`\`jsx, or \`\`\`mermaid code block so mx-Cowork opens it automatically in the live Artifact Preview Canvas.`;
   const globalCustomInstr = cfg.customInstructions ? `User Custom Instructions:\n${cfg.customInstructions}` : '';
-  const supportsNativeTools = (m) => cfg.endpointType === 'openai' || /^opencode-go\//i.test(String(m || ''));
+  const supportsNativeTools = (m) => cfg.endpointType === 'openai' || /^(?:opencode-go\/|prov:)/i.test(String(m || ''));
   let workerModel = guardModel(cfg.agentModel || cfg.fastModel, 'lfm3:latest');
   // On remote OpenAI/OpenCode Go endpoints, never send local Ollama tags like "lfm3:latest" for workers
   if (cfg.endpointType === 'openai' && /:latest$/i.test(workerModel)) {

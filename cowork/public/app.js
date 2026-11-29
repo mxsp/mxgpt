@@ -524,48 +524,55 @@ function getActiveModelForMode(m = S.mode) {
 function renderAvailableModelsDropdown() {
   const sel = $('#activeModelSelect');
   const dl = $('#availableModelsList');
-  const overboost = Boolean(S.settings?.overboostEnabled);
   const current = getActiveModelForMode(S.mode);
+  const visible = Array.isArray(S.availableModels) ? S.availableModels : [];
 
-  const raw = Array.isArray(S.availableModels) ? S.availableModels : [];
-  const visible = overboost
-    ? raw
-    : raw.filter((m) => !(/^opencode-go\//i.test(m.name || '') || m.providerId === 'opencode-go'));
+  const formatOptLabel = (m) => {
+    const baseBadge = m.badge || (m.cloud ? 'FyreFly Cloud' : 'FyreFlyL');
+    const tag = m.tierBadge ? `${baseBadge} · ${m.tierBadge}` : baseBadge;
+    const short = (m.displayName || m.name).replace(/\s*·\s*OpenCode Go$/i, '');
+    return `[${tag}] ${short}`;
+  };
 
   if (dl) {
-    dl.innerHTML = visible.map((m) => `<option value="${esc(m.name)}">${esc(m.displayName || m.name)}</option>`).join('');
+    dl.innerHTML = visible.map((m) => `<option value="${esc(m.name)}">${esc(formatOptLabel(m))}</option>`).join('');
   }
   if (!sel) return;
 
   sel.innerHTML = '';
-  const localModels = visible.filter((m) => !(/^opencode-go\//i.test(m.name || '') || m.providerId === 'opencode-go'));
-  const ocModels = visible.filter((m) => /^opencode-go\//i.test(m.name || '') || m.providerId === 'opencode-go');
+  const localModels = visible.filter((m) => m.badgeKind === 'local' || (!m.cloud && !/^(?:prov:|opencode-go\/)/i.test(m.name || '')));
+  const regionModels = visible.filter((m) => m.badgeKind === 'region' || (m.cloud && !/opencode/i.test(m.providerId || '') && !/^opencode-go\//i.test(m.name || '')));
+  const goModels = visible.filter((m) => m.badgeKind === 'go' || /opencode/i.test(m.providerId || '') || /^opencode-go\//i.test(m.name || ''));
 
   const addOptions = (parent, list) => {
     for (const m of list) {
       const opt = document.createElement('option');
       opt.value = m.name;
-      const short = (m.displayName || m.name).replace(/\s*·\s*OpenCode Go$/i, '');
-      opt.textContent = short;
+      opt.textContent = formatOptLabel(m);
       parent.appendChild(opt);
     }
   };
 
-  if (localModels.length && ocModels.length) {
-    const g1 = document.createElement('optgroup');
-    g1.label = /fyreflysystems/i.test(S.settings?.endpointUrl || '') ? 'FyreFlySystems Models' : 'Local / Endpoint Models';
-    addOptions(g1, localModels);
-    sel.appendChild(g1);
-
-    const g2 = document.createElement('optgroup');
-    g2.label = '⚡ Overboost · OpenCode Go';
-    addOptions(g2, ocModels);
-    sel.appendChild(g2);
-  } else if (visible.length) {
-    addOptions(sel, visible);
+  if (localModels.length) {
+    const g = document.createElement('optgroup');
+    g.label = 'FyreFlyL · Local Models';
+    addOptions(g, localModels);
+    sel.appendChild(g);
+  }
+  if (regionModels.length) {
+    const regions = [...new Set(regionModels.map((m) => m.badge || 'FyreFly(eu-west2)'))].join(', ');
+    const g = document.createElement('optgroup');
+    g.label = `${regions} · Nebius / Cloud`;
+    addOptions(g, regionModels);
+    sel.appendChild(g);
+  }
+  if (goModels.length) {
+    const g = document.createElement('optgroup');
+    g.label = 'FyreFly Go · OpenCode Go (Auto-Synced)';
+    addOptions(g, goModels);
+    sel.appendChild(g);
   }
 
-  // Ensure the currently configured model is always represented in the dropdown
   const hasCurrent = [...sel.options].some((o) => o.value === current);
   if (current && !hasCurrent) {
     const opt = document.createElement('option');
@@ -789,7 +796,7 @@ async function boot() {
   S.projects = projData?.projects || [];
   S.activeProject = projData?.activeProject || null;
 
-  $('#appVersionBadge').textContent = `v${info.version || '2.1.1'}`;
+  $('#appVersionBadge').textContent = `v${info.version || '2.2.0'}`;
   applyThemeUI(S.settings.theme || 'light');
   setMode(S.settings.defaultMode || 'copilot');
   setThink(S.settings.think || 'low');
@@ -4270,16 +4277,18 @@ function renderFetchedModels(models) {
     S.availableModels = models;
     renderAvailableModelsDropdown();
   }
-  const overboost = Boolean(S.settings?.overboostEnabled);
-  const shown = (models || []).filter((m) => overboost || !(/^opencode-go\//i.test(m.name || '') || m.providerId === 'opencode-go'));
+  const shown = Array.isArray(models) ? models : [];
   if (!shown.length) { wrap.hidden = true; return; }
   wrap.hidden = false;
   list.innerHTML = '';
-  for (const m of shown.slice(0, 80)) {
+  for (const m of shown.slice(0, 120)) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'fm-pill';
-    btn.textContent = m.name;
+    const bKind = m.badgeKind || (m.cloud ? 'region' : 'local');
+    const badgeHtml = m.badge ? `<span class="ff-badge ff-${esc(bKind)}">${esc(m.badge)}</span>` : '';
+    const tierHtml = m.tierBadge ? `<span class="ff-badge ff-tier-${esc(m.tierBadge.toLowerCase())}">${esc(m.tierBadge)}</span>` : '';
+    btn.innerHTML = `${badgeHtml}${tierHtml}<span>${esc(m.displayName || m.name)}</span>`;
     btn.onclick = () => {
       if (S.assignModelTarget === 'smart') {
         $('#setSmartModel').value = m.name;
@@ -6308,7 +6317,7 @@ projZoneDrop.addEventListener('drop', async (e) => {
 boot().catch((e) => toast(`Startup error: ${e.message}`, 5000));
 
 /* ============================================================================
- * Integrated Live Browser Pane + AI Browser Tools Bridge (v2.1.1)
+ * Integrated Live Browser Pane + AI Browser Tools Bridge (v2.2.0)
  * ============================================================================ */
 (() => {
   const wv = document.getElementById('browserWebview');
