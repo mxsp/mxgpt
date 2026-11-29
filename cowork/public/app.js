@@ -892,7 +892,7 @@ async function boot() {
   S.projects = projData?.projects || [];
   S.activeProject = projData?.activeProject || null;
 
-  $('#appVersionBadge').textContent = `v${info.version || '2.8.0'}`;
+  $('#appVersionBadge').textContent = `v${info.version || '3.0.0'}`;
   applyThemeUI(S.settings.theme || 'light');
   setMode(S.settings.defaultMode || 'copilot');
   setThink(S.settings.think || 'low');
@@ -1625,6 +1625,7 @@ function reattachActiveStreamDom(st) {
 }
 
 async function openChat(id) {
+  closeVaultMainView();
   // Detach live DOM pointers on any background streams without stopping them!
   for (const st of S.activeStreams.values()) st.live = null;
   S.viewingTempStreamId = null;
@@ -5106,7 +5107,10 @@ function setSettingsTab(tab) {
   $$('.stab-pane').forEach((p) => p.classList.toggle('active', p.dataset.spane === tab));
   if (tab === 'providers') loadSavedProviders();
   if (tab === 'usage') renderUsagePanel();
-  if (tab === 'vault') renderVaultPanel();
+  if (tab === 'vault') {
+    $('#settingsModal').hidden = true;
+    openVaultMainView();
+  }
 }
 
 function openSettings(initialTab = 'models') {
@@ -6826,7 +6830,7 @@ projZoneDrop.addEventListener('drop', async (e) => {
 boot().catch((e) => toast(`Startup error: ${e.message}`, 5000));
 
 /* ============================================================================
- * Integrated Live Browser Pane + AI Browser Tools Bridge (v2.8.0)
+ * Integrated Live Browser Pane + AI Browser Tools Bridge (v3.0.0)
  * ============================================================================ */
 (() => {
   const wv = document.getElementById('browserWebview');
@@ -7185,151 +7189,305 @@ function buildVaultGraphSvg(nodes = [], edges = []) {
   return `<svg class="vault-graph-svg" viewBox="0 0 ${W} ${H}">${edgeSvg}${nodeSvg}</svg>`;
 }
 
-async function renderVaultPanel() {
-  const root = $('#vaultPanelRoot');
+function openVaultMainView() {
+  const v = $("#vaultMainView");
+  if (!v) return;
+  S.vaultMainOpen = true;
+  v.hidden = false;
+  if ($("#scrollArea")) $("#scrollArea").hidden = true;
+  const cw = document.querySelector(".composer-wrap");
+  if (cw) cw.hidden = true;
+  $("#openVaultMainBtn")?.classList.add("active");
+  renderVaultPanel(v);
+}
+
+function closeVaultMainView() {
+  if (!S.vaultMainOpen) return;
+  S.vaultMainOpen = false;
+  const v = $("#vaultMainView");
+  if (v) v.hidden = true;
+  if ($("#scrollArea")) $("#scrollArea").hidden = false;
+  const cw = document.querySelector(".composer-wrap");
+  if (cw) cw.hidden = false;
+  $("#openVaultMainBtn")?.classList.remove("active");
+}
+
+$("#openVaultMainBtn")?.addEventListener("click", () => {
+  if (S.vaultMainOpen) closeVaultMainView();
+  else openVaultMainView();
+});
+
+async function renderVaultPanel(targetEl = null) {
+  const root = targetEl || $("#vaultMainView") || $("#vaultPanelRoot");
   if (!root) return;
-  const st = S.vaultUi || (S.vaultUi = { subtab: 'memories', domain: '', docPreview: null });
-  root.innerHTML = '<div class="muted-note">Connecting to Encrypted Context Vault…</div>';
+  const st = S.vaultUi || (S.vaultUi = { subtab: "overview", domain: "", docPreview: null, showConfig: false });
+  root.innerHTML = "<div class=\"vault-main-inner\"><div class=\"muted-note\">Connecting to Encrypted Context Vault…</div></div>";
 
   try {
     const cfg = await CW.vaultGetConfig();
-    if (!st.domain) st.domain = cfg.defaultDomain || 'grimm.durag.com';
+    if (!st.domain) st.domain = cfg.defaultDomain || "grimm.durag.com";
 
     let ov = null;
-    let connErr = '';
+    let connErr = "";
     try {
       ov = await CW.vaultOverview(st.domain);
     } catch (e) {
       connErr = e.message;
     }
 
-    const ks = ov?.keyStatus || (cfg.hasKey ? 'configured' : 'unset');
-    const keyPillText = ks === 'verified' ? '🔒 E2EE Verified (AES-256-GCM)' : ks === 'mismatch' ? '⚠ Vault Key Mismatch' : '🔓 Set Vault Key to Enable E2EE';
+    const ks = ov?.keyStatus || (cfg.hasKey ? "configured" : "unset");
+    const keyPillText = ks === "verified" ? "🔒 E2EE Verified (AES-256-GCM)" : ks === "mismatch" ? "⚠ Key Mismatch" : "🔓 Setup Vault Key";
     const stats = ov?.stats || { domains: 0, documents: 0, memories: 0, graphNodes: 0, graphEdges: 0 };
     const domainsList = ov?.domains || [];
+    const showCfg = st.showConfig || !cfg.hasKey || Boolean(connErr) || ks === "mismatch";
+
+    let mems = [];
+    let docs = [];
+    let graph = { nodes: [], edges: [] };
+    if (!connErr) {
+      const [mRes, dRes, gRes] = await Promise.all([
+        CW.vaultListMemories({ domain: st.domain }).catch(() => ({ memories: [] })),
+        CW.vaultListDocs(st.domain).catch(() => ({ documents: [] })),
+        CW.vaultGraph(st.domain).catch(() => ({ nodes: [], edges: [] })),
+      ]);
+      mems = mRes.memories || [];
+      docs = dRes.documents || [];
+      graph = gRes || { nodes: [], edges: [] };
+    }
+
+    const domainOpts = [...new Set([st.domain, ...domainsList.map((d) => d.domain)].filter(Boolean))]
+      .map((d) => `<option value="${esc(d)}" ${d === st.domain ? "selected" : ""}>${esc(d)}</option>`)
+      .join("");
 
     root.innerHTML = `
-      <div class="vault-wrap">
-        <div class="vault-hero">
-          <div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-              <b style="font-size:14.5px">Company Context Vault (SQL + Graph)</b>
-              <span class="proj-mini-pill accent">${esc(keyPillText)}</span>
-            </div>
-            <small class="muted-note">SQLite WAL + Knowledge Graph on <code>${esc(cfg.baseUrl)}</code> · End-to-End Encrypted locally before upload.</small>
+      <div class="vault-main-inner">
+        <div class="vault-main-topbar">
+          <div class="vault-main-title">
+            <button type="button" class="btn tiny" id="vBackToChatBtn">← Back to Chat</button>
+            <h1>Company Context Vault</h1>
+            <span class="proj-mini-pill accent">${esc(keyPillText)}</span>
+            <span class="proj-mini-pill">${esc(cfg.mode.toUpperCase())} · ${esc(cfg.baseUrl.replace(/^https?:\/\//, ""))}</span>
           </div>
-          <div style="display:flex;gap:6px">
+          <div class="vault-main-controls">
+            <select id="vTopDomainSel" title="Switch active company domain">${domainOpts}</select>
+            <button type="button" class="btn tiny" id="vToggleCfgBtn">${showCfg ? "Hide Connection & Key" : "Connection & Key ▾"}</button>
+            <button type="button" class="btn tiny primary" id="vQuickUploadBtn">🔒 Upload PDF / Doc</button>
             <button type="button" class="btn tiny" id="vRefreshBtn">Refresh</button>
           </div>
         </div>
 
-        <div class="vault-cfg-card">
+        <div class="vault-cfg-card" id="vCfgDrawer" ${showCfg ? "" : "hidden"}>
           <div class="field-row">
             <label class="field">
               <span>Vault Endpoint (Local / LAN IP / Internet)</span>
               <select id="vModeSel">
-                <option value="internet" ${cfg.mode === 'internet' ? 'selected' : ''}>Internet — https://max.fyreflysystems.de</option>
-                <option value="lan" ${cfg.mode === 'lan' ? 'selected' : ''}>LAN IP — http://192.168.1.100:8088 (LAN direct)</option>
-                <option value="local" ${cfg.mode === 'local' ? 'selected' : ''}>Local — http://127.0.0.1:8088</option>
-                <option value="custom" ${cfg.mode === 'custom' ? 'selected' : ''}>Custom IP / Domain…</option>
+                <option value="internet" ${cfg.mode === "internet" ? "selected" : ""}>Internet — https://max.fyreflysystems.de</option>
+                <option value="lan" ${cfg.mode === "lan" ? "selected" : ""}>LAN IP — http://192.168.1.100:8088 (LAN direct)</option>
+                <option value="local" ${cfg.mode === "local" ? "selected" : ""}>Local — http://127.0.0.1:8088</option>
+                <option value="custom" ${cfg.mode === "custom" ? "selected" : ""}>Custom IP / Domain…</option>
               </select>
             </label>
-            <label class="field" id="vCustomWrap" ${cfg.mode === 'custom' ? '' : 'hidden'}>
+            <label class="field" id="vCustomWrap" ${cfg.mode === "custom" ? "" : "hidden"}>
               <span>Custom Endpoint URL</span>
-              <input type="url" id="vCustomUrl" value="${esc(cfg.customUrl || '')}" placeholder="http://192.168.1.100:8088 or https://vault.company.de" />
+              <input type="url" id="vCustomUrl" value="${esc(cfg.customUrl || "")}" placeholder="http://192.168.1.100:8088" />
             </label>
-            <label class="field">
-              <span>Active Company Domain</span>
-              <input type="text" id="vDomainIn" value="${esc(st.domain)}" placeholder="grimm.durag.com" />
-            </label>
-          </div>
-          <div class="field-row">
             <label class="field" style="flex:1.4">
-              <span>E2EE Vault Key <small style="font-weight:400;color:var(--muted)">(never sent to server · share securely across your devices)</small></span>
-              <input type="password" id="vKeyIn" placeholder="${cfg.hasKey ? '•••••••• (saved — enter new key to change)' : 'Enter passphrase or click Generate Key'}" />
+              <span>E2EE Vault Key <small style="font-weight:400;color:var(--muted)">(never sent to server)</small></span>
+              <input type="password" id="vKeyIn" placeholder="${cfg.hasKey ? "•••••••• (saved — enter new key to change)" : "Enter passphrase or click Generate Key"}" />
             </label>
-            <div style="display:flex;gap:6px;align-items:flex-end;flex-wrap:wrap">
+            <div style="display:flex;gap:6px;align-items:flex-end">
               <button type="button" class="btn tiny" id="vGenKeyBtn">Generate Key</button>
               <button type="button" class="btn tiny primary" id="vSaveCfgBtn">Save &amp; Connect</button>
             </div>
           </div>
           <label style="display:flex;align-items:center;gap:7px;font-size:12px;color:var(--text-2);cursor:pointer">
-            <input type="checkbox" id="vInjectChk" ${cfg.injectContext ? 'checked' : ''} />
+            <input type="checkbox" id="vInjectChk" ${cfg.injectContext ? "checked" : ""} />
             <span>Automatically inject decrypted Persistent Memories &amp; Vault PDF index into Copilot context</span>
           </label>
-          ${connErr ? `<div class="muted-note" style="color:var(--red,#b91c1c)">Connection error: ${esc(connErr)}</div>` : ''}
+          ${connErr ? `<div class="muted-note" style="color:var(--red,#b91c1c)">Connection error: ${esc(connErr)}</div>` : ""}
         </div>
 
-        <div class="usage-kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr))">
-          <div class="usage-card"><span>Domains</span><b>${stats.domains}</b><small>SQL table</small></div>
-          <div class="usage-card"><span>PDFs &amp; Docs</span><b>${stats.documents}</b><small>AES-256-GCM</small></div>
-          <div class="usage-card"><span>Memories</span><b>${stats.memories}</b><small>Persistent E2EE</small></div>
-          <div class="usage-card"><span>Graph Nodes</span><b>${stats.graphNodes}</b><small>${stats.graphEdges} edges</small></div>
+        <div class="vault-kpi-strip">
+          <div class="vault-kpi"><span>Domains</span><b>${stats.domains}</b><small>SQLite WAL</small></div>
+          <div class="vault-kpi"><span>PDFs &amp; Docs</span><b>${docs.length}</b><small>${esc(st.domain)} · E2EE</small></div>
+          <div class="vault-kpi"><span>Memories</span><b>${mems.length}</b><small>Persistent AES-256-GCM</small></div>
+          <div class="vault-kpi"><span>Graph Nodes</span><b>${(graph.nodes || []).length}</b><small>${(graph.edges || []).length} SQL edges</small></div>
+          <div class="vault-kpi"><span>Copilot Sync</span><b>${cfg.injectContext && cfg.hasKey ? "Active" : "Paused"}</b><small>Auto context injection</small></div>
         </div>
 
-        <div class="vault-subtabs" id="vSubTabs">
-          <button type="button" data-vtab="memories" class="${st.subtab === 'memories' ? 'on' : ''}">Persistent Memory</button>
-          <button type="button" data-vtab="docs" class="${st.subtab === 'docs' ? 'on' : ''}">PDFs &amp; Documents</button>
-          <button type="button" data-vtab="domains" class="${st.subtab === 'domains' ? 'on' : ''}">Domains</button>
-          <button type="button" data-vtab="graph" class="${st.subtab === 'graph' ? 'on' : ''}">SQL Knowledge Graph</button>
-        </div>
+        <div class="vault-workspace-grid">
+          <div class="vault-col">
+            <div class="vault-subtabs" id="vSubTabs">
+              <button type="button" data-vtab="overview" class="${st.subtab === "overview" ? "on" : ""}">Overview</button>
+              <button type="button" data-vtab="memories" class="${st.subtab === "memories" ? "on" : ""}">Persistent Memory (${mems.length})</button>
+              <button type="button" data-vtab="docs" class="${st.subtab === "docs" ? "on" : ""}">PDFs &amp; Docs (${docs.length})</button>
+              <button type="button" data-vtab="domains" class="${st.subtab === "domains" ? "on" : ""}">Domains (${domainsList.length})</button>
+            </div>
+            <div id="vSubBody"></div>
+          </div>
 
-        <div id="vSubBody"><div class="muted-note">Loading…</div></div>
+          <div class="vault-col">
+            <div class="vault-card">
+              <div class="vault-card-head">
+                <h3>SQL Knowledge Graph · ${esc(st.domain)}</h3>
+                <span class="proj-mini-pill">${(graph.nodes || []).length} nodes · ${(graph.edges || []).length} edges</span>
+              </div>
+              <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--muted)">
+                <span><b style="color:#c96442">●</b> Domain</span>
+                <span><b style="color:#2563eb">●</b> PDF / Doc</span>
+                <span><b style="color:#16a34a">●</b> Memory</span>
+                <span><b style="color:#7c3aed">●</b> Topic</span>
+              </div>
+              ${buildVaultGraphSvg(graph.nodes || [], graph.edges || [])}
+            </div>
+
+            <div class="vault-card" id="vInspectorCard">
+              <div class="vault-card-head">
+                <h3>${st.docPreview ? `Decrypted Preview: ${esc(st.docPreview.title)}` : "Decrypted Inspector"}</h3>
+                ${st.docPreview ? "<button type=\"button\" class=\"btn tiny\" id=\"vdClosePrev\">Clear</button>" : ""}
+              </div>
+              ${st.docPreview
+                ? `<pre class="vault-doc-preview">${esc(st.docPreview.text.slice(0, 14000))}</pre>`
+                : "<div class=\"muted-note\">Click <b>Decrypt &amp; Read</b> on any encrypted PDF or document to inspect its locally decrypted contents here.</div>"}
+            </div>
+          </div>
+        </div>
       </div>`;
 
-    $('#vRefreshBtn', root).onclick = () => renderVaultPanel();
-    $('#vModeSel', root).onchange = (e) => {
-      $('#vCustomWrap', root).hidden = e.target.value !== 'custom';
-    };
-    $('#vGenKeyBtn', root).onclick = async () => {
+    $("#vBackToChatBtn", root).onclick = () => closeVaultMainView();
+    $("#vRefreshBtn", root).onclick = () => renderVaultPanel(root);
+    $("#vToggleCfgBtn", root).onclick = () => { st.showConfig = !showCfg; renderVaultPanel(root); };
+    $("#vTopDomainSel", root).onchange = (e) => { st.domain = e.target.value; st.docPreview = null; renderVaultPanel(root); };
+    $("#vModeSel", root).onchange = (e) => { $("#vCustomWrap", root).hidden = e.target.value !== "custom"; };
+    $("#vGenKeyBtn", root).onclick = async () => {
       const r = await CW.vaultGenerateKey();
-      const inp = $('#vKeyIn', root);
-      inp.type = 'text';
+      const inp = $("#vKeyIn", root);
+      inp.type = "text";
       inp.value = r.key;
       navigator.clipboard?.writeText(r.key);
-      toast('Generated 256-bit E2EE Vault Key (copied to clipboard — click Save & Connect!)');
+      toast("Generated 256-bit E2EE Vault Key (copied to clipboard — click Save & Connect!)");
     };
-    $('#vSaveCfgBtn', root).onclick = async () => {
+    $("#vSaveCfgBtn", root).onclick = async () => {
       try {
-        const keyVal = $('#vKeyIn', root).value.trim();
-        st.domain = $('#vDomainIn', root).value.trim() || 'grimm.durag.com';
+        const keyVal = $("#vKeyIn", root).value.trim();
         await CW.vaultSaveConfig({
-          mode: $('#vModeSel', root).value,
-          customUrl: $('#vCustomUrl', root).value.trim(),
+          mode: $("#vModeSel", root).value,
+          customUrl: $("#vCustomUrl", root).value.trim(),
           defaultDomain: st.domain,
-          vaultKey: keyVal || '__KEEP__',
-          injectContext: $('#vInjectChk', root).checked,
+          vaultKey: keyVal || "__KEEP__",
+          injectContext: $("#vInjectChk", root).checked,
         });
-        toast('Vault settings saved & encrypted key verified');
-        renderVaultPanel();
+        st.showConfig = false;
+        toast("Vault connected & E2EE key verified");
+        renderVaultPanel(root);
       } catch (e) { toast(e.message, 4000); }
     };
-    $$('#vSubTabs button', root).forEach((b) => {
-      b.onclick = () => { st.subtab = b.dataset.vtab; renderVaultPanel(); };
+    $("#vQuickUploadBtn", root).onclick = async () => {
+      try {
+        const r = await CW.vaultUploadDocDialog({ domain: st.domain, tags: [] });
+        if (!r.canceled && r.uploaded?.length) {
+          toast(`Encrypted & uploaded ${r.uploaded.length} document(s)!`);
+          renderVaultPanel(root);
+        }
+      } catch (e) { toast(e.message, 4000); }
+    };
+    $("#vdClosePrev", root)?.addEventListener("click", () => { st.docPreview = null; renderVaultPanel(root); });
+    $$("#vSubTabs button", root).forEach((b) => {
+      b.onclick = () => { st.subtab = b.dataset.vtab; renderVaultPanel(root); };
     });
 
+    const sub = $("#vSubBody", root);
     if (connErr) {
-      $('#vSubBody', root).innerHTML = '<div class="muted-note">Sign in and connect to the Vault endpoint above to view encrypted records.</div>';
+      sub.innerHTML = "<div class=\"vault-card\"><div class=\"muted-note\">Configure your Vault endpoint &amp; E2EE key above to access encrypted company context.</div></div>";
       return;
     }
 
-    const sub = $('#vSubBody', root);
+    const bindDocButtons = (el) => {
+      $$("[data-read-doc]", el).forEach((b) => {
+        b.onclick = async () => {
+          try {
+            const r = await CW.vaultReadDoc(b.dataset.readDoc);
+            st.docPreview = { title: r.document?.title || "Document", text: r.text || "(empty)" };
+            renderVaultPanel(root);
+          } catch (e) { toast(e.message, 4000); }
+        };
+      });
+      $$("[data-del-doc]", el).forEach((b) => {
+        b.onclick = async () => { await CW.vaultDeleteDoc(b.dataset.delDoc); toast("Document deleted"); renderVaultPanel(root); };
+      });
+    };
+    const bindMemButtons = (el) => {
+      $$("[data-del-mem]", el).forEach((b) => {
+        b.onclick = async () => { await CW.vaultDeleteMemory(b.dataset.delMem); toast("Memory deleted"); renderVaultPanel(root); };
+      });
+    };
 
-    if (st.subtab === 'memories') {
-      const mRes = await CW.vaultListMemories({ domain: st.domain });
-      const mems = mRes.memories || [];
+    if (st.subtab === "overview") {
       sub.innerHTML = `
-        <div class="vault-cfg-card" style="margin-bottom:10px">
+        <div class="vault-card" style="margin-bottom:12px">
+          <div class="vault-card-head"><h3>Quick Capture Encrypted Memory</h3><span class="proj-mini-pill accent">${esc(st.domain)}</span></div>
+          <div class="field-row">
+            <input id="vqTitle" placeholder="Memory title (e.g. Service SLA, Pricing Rule, Key Contact)" style="flex:1;padding:7px 10px;border-radius:8px;border:1px solid var(--border-strong);background:var(--bg);font-size:12.5px" />
+            <input id="vqTags" placeholder="tags (comma)" style="width:150px;padding:7px 10px;border-radius:8px;border:1px solid var(--border-strong);background:var(--bg);font-size:12px" />
+          </div>
+          <div style="display:flex;gap:8px;align-items:flex-end">
+            <textarea id="vqBody" rows="2" placeholder="Write persistent company/personal knowledge (encrypted with AES-256-GCM before upload)…" style="flex:1;padding:7px 10px;border-radius:8px;border:1px solid var(--border-strong);background:var(--bg);font-size:12.5px;resize:vertical"></textarea>
+            <button type="button" class="btn tiny primary" id="vqSaveBtn">+ Save Memory</button>
+          </div>
+        </div>
+
+        <div class="vault-overview-split">
+          <div class="vault-card">
+            <div class="vault-card-head"><h3>Recent Persistent Memories</h3><button type="button" class="btn tiny" id="vGoMemsBtn">All (${mems.length})</button></div>
+            <div class="vault-list" style="max-height:260px">
+              ${mems.slice(0, 6).map((m) => `
+                <div class="vault-item">
+                  <div class="vault-item-top">
+                    <b>${esc(m.title)}</b>
+                    <span class="proj-mini-pill accent">${esc(m.category)}</span>
+                  </div>
+                  <div class="vault-item-body">${esc(String(m.content || "").slice(0, 160))}</div>
+                </div>`).join("") || "<div class=\"muted-note\">No persistent memories yet.</div>"}
+            </div>
+          </div>
+
+          <div class="vault-card">
+            <div class="vault-card-head"><h3>Recent Encrypted PDFs &amp; Docs</h3><button type="button" class="btn tiny" id="vGoDocsBtn">All (${docs.length})</button></div>
+            <div class="vault-list" style="max-height:260px">
+              ${docs.slice(0, 6).map((d) => `
+                <div class="vault-item">
+                  <div class="vault-item-top">
+                    <b>${esc(d.title)}</b>
+                    <button type="button" class="btn tiny" data-read-doc="${esc(d.id)}">Decrypt &amp; Read</button>
+                  </div>
+                  <small class="muted-note">${esc(d.filename || d.mime_type)} · ${Math.max(1, Math.round((d.size_bytes || 0) / 1024))} KB</small>
+                </div>`).join("") || "<div class=\"muted-note\">No PDFs/documents uploaded yet. Click Upload PDF / Doc above.</div>"}
+            </div>
+          </div>
+        </div>`;
+
+      $("#vGoMemsBtn", sub).onclick = () => { st.subtab = "memories"; renderVaultPanel(root); };
+      $("#vGoDocsBtn", sub).onclick = () => { st.subtab = "docs"; renderVaultPanel(root); };
+      $("#vqSaveBtn", sub).onclick = async () => {
+        try {
+          const title = $("#vqTitle", sub).value.trim();
+          const content = $("#vqBody", sub).value.trim();
+          if (!title || !content) return toast("Enter a title and memory content");
+          await CW.vaultSaveMemory({ domain: st.domain, scope: "company", category: "fact", title, content, tags: $("#vqTags", sub).value });
+          toast("Encrypted memory saved & linked to SQL Graph!");
+          renderVaultPanel(root);
+        } catch (e) { toast(e.message, 4000); }
+      };
+      bindDocButtons(sub);
+    } else if (st.subtab === "memories") {
+      sub.innerHTML = `
+        <div class="vault-card" style="margin-bottom:12px">
           <div class="field-row">
             <label class="field"><span>Title</span><input id="vmTitle" placeholder="e.g. GRIMM Service SLA & Escalation Policy" /></label>
-            <label class="field" style="flex:0.55"><span>Scope</span>
-              <select id="vmScope"><option value="company">Company</option><option value="personal">Personal</option></select>
-            </label>
-            <label class="field" style="flex:0.65"><span>Category</span>
-              <select id="vmCat"><option value="fact">Fact</option><option value="policy">Policy</option><option value="decision">Decision</option><option value="customer">Customer</option><option value="procedure">Procedure</option><option value="technical">Technical</option></select>
-            </label>
+            <label class="field" style="flex:0.55"><span>Scope</span><select id="vmScope"><option value="company">Company</option><option value="personal">Personal</option></select></label>
+            <label class="field" style="flex:0.65"><span>Category</span><select id="vmCat"><option value="fact">Fact</option><option value="policy">Policy</option><option value="decision">Decision</option><option value="customer">Customer</option><option value="procedure">Procedure</option><option value="technical">Technical</option></select></label>
           </div>
-          <label class="field"><span>Encrypted Memory Content</span><textarea id="vmContent" rows="2" placeholder="Encrypted locally with AES-256-GCM before syncing…"></textarea></label>
+          <label class="field"><span>Encrypted Memory Content</span><textarea id="vmContent" rows="2" placeholder="Encrypted locally with AES-256-GCM before syncing to the server…"></textarea></label>
           <div class="field-row">
             <label class="field"><span>Tags (comma-separated — auto-linked in Graph)</span><input id="vmTags" placeholder="sales, sla, durag, pricing" /></label>
             <button type="button" class="btn tiny primary" id="vmSaveBtn">+ Encrypt &amp; Save Memory</button>
@@ -7342,45 +7500,33 @@ async function renderVaultPanel() {
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                   <b>${esc(m.title)}</b>
                   <span class="proj-mini-pill accent">${esc(m.scope)} · ${esc(m.category)}</span>
-                  ${(m.tags || []).map((t) => `<span class="proj-mini-pill">#${esc(t)}</span>`).join('')}
+                  ${(m.tags || []).map((t) => `<span class="proj-mini-pill">#${esc(t)}</span>`).join("")}
                 </div>
                 <button type="button" class="btn tiny danger" data-del-mem="${esc(m.id)}">Delete</button>
               </div>
               <div class="vault-item-body">${esc(m.content)}</div>
-              <small class="muted-note">${esc(m.author)} · ${new Date(m.updated_at).toLocaleString()} · ${m.decrypted ? '🔒 Decrypted locally' : '⚠ Locked'}</small>
-            </div>`).join('') : '<div class="muted-note">No persistent memories saved for this domain yet.</div>'}
+              <small class="muted-note">${esc(m.author)} · ${new Date(m.updated_at).toLocaleString()} · ${m.decrypted ? "🔒 Decrypted locally" : "⚠ Locked"}</small>
+            </div>`).join("") : "<div class=\"muted-note\">No persistent memories saved for this domain yet.</div>"}
         </div>`;
-      $('#vmSaveBtn', sub).onclick = async () => {
+      $("#vmSaveBtn", sub).onclick = async () => {
         try {
-          const title = $('#vmTitle', sub).value.trim();
-          const content = $('#vmContent', sub).value.trim();
-          if (!title || !content) return toast('Enter a title and content');
-          await CW.vaultSaveMemory({
-            domain: st.domain,
-            scope: $('#vmScope', sub).value,
-            category: $('#vmCat', sub).value,
-            title,
-            content,
-            tags: $('#vmTags', sub).value,
-          });
-          toast('Encrypted persistent memory saved & linked to Graph!');
-          renderVaultPanel();
+          const title = $("#vmTitle", sub).value.trim();
+          const content = $("#vmContent", sub).value.trim();
+          if (!title || !content) return toast("Enter a title and content");
+          await CW.vaultSaveMemory({ domain: st.domain, scope: $("#vmScope", sub).value, category: $("#vmCat", sub).value, title, content, tags: $("#vmTags", sub).value });
+          toast("Encrypted persistent memory saved & linked to Graph!");
+          renderVaultPanel(root);
         } catch (e) { toast(e.message, 4000); }
       };
-      $$('[data-del-mem]', sub).forEach((b) => {
-        b.onclick = async () => { await CW.vaultDeleteMemory(b.dataset.delMem); toast('Memory deleted'); renderVaultPanel(); };
-      });
-    } else if (st.subtab === 'docs') {
-      const dRes = await CW.vaultListDocs(st.domain);
-      const docs = dRes.documents || [];
+      bindMemButtons(sub);
+    } else if (st.subtab === "docs") {
       sub.innerHTML = `
-        <div class="vault-cfg-card" style="margin-bottom:10px">
+        <div class="vault-card" style="margin-bottom:12px">
           <div class="field-row">
             <label class="field"><span>Tags for uploaded PDF / Doc (comma-separated)</span><input id="vdTags" placeholder="manual, datasheet, contract, iso" /></label>
             <button type="button" class="btn tiny primary" id="vdUploadBtn">🔒 Encrypt &amp; Upload PDF / Doc…</button>
           </div>
         </div>
-        ${st.docPreview ? `<div style="margin-bottom:10px"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px"><b>Decrypted Preview: ${esc(st.docPreview.title)}</b><button type="button" class="btn tiny" id="vdClosePrev">Close</button></div><pre class="vault-doc-preview">${esc(st.docPreview.text.slice(0, 12000))}</pre></div>` : ''}
         <div class="vault-list">
           ${docs.length ? docs.map((d) => `
             <div class="vault-item">
@@ -7389,92 +7535,70 @@ async function renderVaultPanel() {
                   <b>${esc(d.title)}</b>
                   <span class="proj-mini-pill">${esc(d.filename || d.mime_type)}</span>
                   <span class="proj-mini-pill">${Math.max(1, Math.round((d.size_bytes || 0) / 1024))} KB</span>
-                  ${(d.tags || []).map((t) => `<span class="proj-mini-pill accent">#${esc(t)}</span>`).join('')}
+                  ${(d.tags || []).map((t) => `<span class="proj-mini-pill accent">#${esc(t)}</span>`).join("")}
                 </div>
                 <div style="display:flex;gap:5px">
                   <button type="button" class="btn tiny" data-read-doc="${esc(d.id)}">Decrypt &amp; Read</button>
                   <button type="button" class="btn tiny danger" data-del-doc="${esc(d.id)}">Delete</button>
                 </div>
               </div>
-              <small class="muted-note">Uploaded by ${esc(d.uploaded_by)} · ${new Date(d.created_at).toLocaleString()} · sha256: <code>${esc((d.sha256 || '').slice(0, 12))}</code></small>
-            </div>`).join('') : '<div class="muted-note">No encrypted PDFs or documents uploaded for this domain yet.</div>'}
+              <small class="muted-note">Uploaded by ${esc(d.uploaded_by)} · ${new Date(d.created_at).toLocaleString()} · sha256: <code>${esc((d.sha256 || "").slice(0, 12))}</code></small>
+            </div>`).join("") : "<div class=\"muted-note\">No encrypted PDFs or documents uploaded for this domain yet.</div>"}
         </div>`;
-      $('#vdUploadBtn', sub).onclick = async () => {
+      $("#vdUploadBtn", sub).onclick = async () => {
         try {
-          const r = await CW.vaultUploadDocDialog({ domain: st.domain, tags: $('#vdTags', sub).value });
+          const r = await CW.vaultUploadDocDialog({ domain: st.domain, tags: $("#vdTags", sub).value });
           if (!r.canceled && r.uploaded?.length) {
             toast(`Encrypted & uploaded ${r.uploaded.length} document(s) to SQL + Graph Vault!`);
-            renderVaultPanel();
+            renderVaultPanel(root);
           }
         } catch (e) { toast(e.message, 4000); }
       };
-      $('#vdClosePrev', sub)?.addEventListener('click', () => { st.docPreview = null; renderVaultPanel(); });
-      $$('[data-read-doc]', sub).forEach((b) => {
-        b.onclick = async () => {
-          try {
-            const r = await CW.vaultReadDoc(b.dataset.readDoc);
-            st.docPreview = { title: r.document?.title || 'Document', text: r.text || '(empty)' };
-            renderVaultPanel();
-          } catch (e) { toast(e.message, 4000); }
-        };
-      });
-      $$('[data-del-doc]', sub).forEach((b) => {
-        b.onclick = async () => { await CW.vaultDeleteDoc(b.dataset.delDoc); toast('Document deleted'); renderVaultPanel(); };
-      });
-    } else if (st.subtab === 'domains') {
+      bindDocButtons(sub);
+    } else if (st.subtab === "domains") {
       sub.innerHTML = `
         ${ov?.isAdmin ? `
-        <div class="vault-cfg-card" style="margin-bottom:10px">
+        <div class="vault-card" style="margin-bottom:12px">
           <div class="field-row">
             <label class="field"><span>Domain</span><input id="vDomNew" placeholder="company.de" /></label>
             <label class="field"><span>Company Name</span><input id="vDomComp" placeholder="Company GmbH" /></label>
             <label class="field"><span>Description</span><input id="vDomDesc" placeholder="Sales, Service & Manuals" /></label>
             <button type="button" class="btn tiny primary" id="vDomSaveBtn">+ Save Domain</button>
           </div>
-        </div>` : ''}
+        </div>` : ""}
         <div class="vault-list">
           ${domainsList.map((d) => `
             <div class="vault-item">
               <div class="vault-item-top">
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                   <b>${esc(d.domain)}</b>
-                  <span class="proj-mini-pill accent">${esc(d.company_name || 'Company')}</span>
+                  <span class="proj-mini-pill accent">${esc(d.company_name || "Company")}</span>
                   <span class="proj-mini-pill">${d.doc_count || 0} docs · ${d.memory_count || 0} memories · ${d.node_count || 0} nodes</span>
                 </div>
                 <div style="display:flex;gap:5px">
                   <button type="button" class="btn tiny" data-use-dom="${esc(d.domain)}">Select</button>
-                  ${ov?.isAdmin ? `<button type="button" class="btn tiny danger" data-del-dom="${esc(d.domain)}">Delete</button>` : ''}
+                  ${ov?.isAdmin ? `<button type="button" class="btn tiny danger" data-del-dom="${esc(d.domain)}">Delete</button>` : ""}
                 </div>
               </div>
-              <div class="vault-item-body">${esc(d.description || '')}</div>
-            </div>`).join('')}
+              <div class="vault-item-body">${esc(d.description || "")}</div>
+            </div>`).join("")}
         </div>`;
-      $('#vDomSaveBtn', sub)?.addEventListener('click', async () => {
+      $("#vDomSaveBtn", sub)?.addEventListener("click", async () => {
         try {
-          await CW.vaultSaveDomain({ domain: $('#vDomNew', sub).value, companyName: $('#vDomComp', sub).value, description: $('#vDomDesc', sub).value });
-          toast('Domain saved in SQL + Graph Vault');
-          renderVaultPanel();
+          await CW.vaultSaveDomain({ domain: $("#vDomNew", sub).value, companyName: $("#vDomComp", sub).value, description: $("#vDomDesc", sub).value });
+          toast("Domain saved in SQL + Graph Vault");
+          renderVaultPanel(root);
         } catch (e) { toast(e.message, 4000); }
       });
-      $$('[data-use-dom]', sub).forEach((b) => {
-        b.onclick = () => { st.domain = b.dataset.useDom; renderVaultPanel(); };
+      $$("[data-use-dom]", sub).forEach((b) => {
+        b.onclick = () => { st.domain = b.dataset.useDom; st.subtab = "overview"; renderVaultPanel(root); };
       });
-      $$('[data-del-dom]', sub).forEach((b) => {
-        b.onclick = async () => { if (!confirm(`Delete domain ${b.dataset.delDom}?`)) return; await CW.vaultDeleteDomain(b.dataset.delDom); renderVaultPanel(); };
+      $$("[data-del-dom]", sub).forEach((b) => {
+        b.onclick = async () => { if (!confirm(`Delete domain ${b.dataset.delDom}?`)) return; await CW.vaultDeleteDomain(b.dataset.delDom); renderVaultPanel(root); };
       });
-    } else if (st.subtab === 'graph') {
-      const gRes = await CW.vaultGraph(st.domain);
-      sub.innerHTML = `
-        <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--muted);margin-bottom:6px">
-          <span><b style="color:#c96442">●</b> Domain</span>
-          <span><b style="color:#2563eb">●</b> PDF / Document</span>
-          <span><b style="color:#16a34a">●</b> Persistent Memory</span>
-          <span><b style="color:#7c3aed">●</b> Topic / Tag</span>
-          <span style="margin-left:auto">${(gRes.nodes || []).length} nodes · ${(gRes.edges || []).length} edges</span>
-        </div>
-        ${buildVaultGraphSvg(gRes.nodes || [], gRes.edges || [])}`;
     }
   } catch (e) {
-    root.innerHTML = `<div class="muted-note">Vault error: ${esc(e.message)}</div>`;
+    root.innerHTML = `<div class="vault-main-inner"><div class="vault-main-topbar"><button type="button" class="btn tiny" id="vBackErrBtn">← Back to Chat</button></div><div class="muted-note">Vault error: ${esc(e.message)}</div></div>`;
+    $("#vBackErrBtn", root)?.addEventListener("click", () => closeVaultMainView());
   }
 }

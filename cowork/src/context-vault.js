@@ -4,10 +4,10 @@
  * Client-Side End-to-End Encrypted (AES-256-GCM) Company Context Vault Client for mx-Cowork.
  *
  * - All PDF text, documents, and persistent memories are encrypted locally on the user's
- *   device with AES-256-GCM BEFORE being sent to kali2 (or any configured endpoint).
+ *   device with AES-256-GCM BEFORE being sent to the server (or any configured endpoint).
  * - Supports selectable endpoints:
  *     * internet: https://max.fyreflysystems.de (default, works everywhere)
- *     * lan:      http://192.168.178.57:8088   (direct gigabit LAN to kali2)
+ *     * lan:      http://192.168.1.100:8088   (direct gigabit LAN to the server)
  *     * local:    http://127.0.0.1:8088        (local machine)
  *     * custom:   any IP or domain URL
  */
@@ -21,7 +21,7 @@ const localFiles = require('./local-files');
 
 const PRESET_ENDPOINTS = {
   internet: 'https://max.fyreflysystems.de',
-  lan: 'http://192.168.178.57:8088',
+  lan: 'http://192.168.1.100:8088',
   local: 'http://127.0.0.1:8088',
 };
 
@@ -111,7 +111,7 @@ async function vaultFetch(reqPath, opts = {}) {
   const s = storage.getSettings();
   const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
 
-  // Authenticate against the selected Vault endpoint (Internet / LAN kali2 / Local / Custom)
+  // Authenticate against the selected Vault endpoint (Internet / LAN the server / Local / Custom)
   let cookie = directCookies.get(`${vcfg.baseUrl}|${s.username}`) || '';
   const doReq = (ck) => fetch(`${vcfg.baseUrl}${reqPath}`, {
     ...opts,
