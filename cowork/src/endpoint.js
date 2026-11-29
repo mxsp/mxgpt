@@ -397,6 +397,67 @@ async function testConnection(overrideCfg = null) {
 /**
  * Run a single completion turn against the configured provider
  * (mx-GPT default, Ollama, OpenAI-compatible, or Anthropic).
+ */
+const MAX_CONTEXT_TOKENS = 262144; // Hard 256k context cap across ALL providers
+const RESERVED_OUTPUT_TOKENS = 8192;
+
+function estimateTextTokens(val) {
+  if (!val) return 0;
+  if (typeof val === 'string') return Math.ceil(val.length / 3.8);
+  try { return Math.ceil(JSON.stringify(val).length / 3.8); } catch { return 0; }
+}
+
+/**
+ * Enforces a hard 256k token context cap regardless of provider (Ollama, Nebius,
+ * FyreFly Go, OpenAI, Anthropic, mx-GPT). Preserves systemPrompt (capped at 32k)
+ * and packs the newest messages first, trimming older turns when needed.
+ */
+function enforceMaxContext(systemPrompt = '', messages = [], maxTokens = MAX_CONTEXT_TOKENS) {
+  const cap = Math.min(MAX_CONTEXT_TOKENS, Math.max(4096, Number(maxTokens) || MAX_CONTEXT_TOKENS));
+  const inputBudget = Math.max(2048, cap - RESERVED_OUTPUT_TOKENS);
+
+  let sys = String(systemPrompt || '');
+  const maxSysChars = Math.floor(32768 * 3.8);
+  if (sys.length > maxSysChars) {
+    sys = `${sys.slice(0, maxSysChars)}\n...[system prompt truncated to stay within 256k context cap]`;
+  }
+  let remaining = inputBudget - estimateTextTokens(sys);
+
+  const src = Array.isArray(messages) ? messages : [];
+  const keptRev = [];
+  let trimmedCount = 0;
+
+  for (let i = src.length - 1; i >= 0; i--) {
+    const m = src[i];
+    if (!m) continue;
+    const cost = estimateTextTokens(m.content) + estimateTextTokens(m.tool_calls) + 8;
+    if (cost <= remaining) {
+      keptRev.push(m);
+      remaining -= cost;
+    } else if (keptRev.length === 0 && typeof m.content === 'string') {
+      // Always keep at least the latest message, truncated to fit remaining budget
+      const maxChars = Math.max(2000, Math.floor(remaining * 3.6));
+      keptRev.push({
+        ...m,
+        content: `${m.content.slice(0, maxChars)}\n...[truncated to enforce 256k max context limit]`,
+      });
+      remaining = 0;
+    } else {
+      trimmedCount++;
+    }
+  }
+
+  const kept = keptRev.reverse();
+  if (trimmedCount > 0) {
+    kept.unshift({
+      role: 'system',
+      content: `[Context capped at 256k tokens: ${trimmedCount} earlier message(s) omitted]`,
+    });
+  }
+  return { systemPrompt: sys, messages: kept, trimmedCount };
+}
+
+/**
  * Streams tokens via onEvent({ type: 'queue'|'thinking'|'text', ... }).
  */
 async function chatCompletion({
@@ -418,6 +479,9 @@ async function chatCompletion({
   const cleanImages = Array.isArray(images)
     ? images.filter((i) => i && i.data).slice(0, 4)
     : [];
+  const capped = enforceMaxContext(systemPrompt, messages, MAX_CONTEXT_TOKENS);
+  systemPrompt = capped.systemPrompt;
+  messages = capped.messages;
 
   if (cfg.endpointType === 'ollama') {
     return chatViaOllama(cfg, {
@@ -1354,6 +1418,8 @@ async function chatViaMxgpt(cfg, { model, systemPrompt, messages, images = [], t
 
 module.exports = {
   PROVIDER_PRESETS,
+  MAX_CONTEXT_TOKENS,
+  enforceMaxContext,
   testConnection,
   chatCompletion,
   resetSession,

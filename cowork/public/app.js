@@ -781,8 +781,6 @@ function wireAccountSettingsOnce() {
     }
   });
   $('#accSignOutBtn')?.addEventListener('click', () => $('#settingsLogoutBtn')?.click());
-  $('#accOpenPortalBtn')?.addEventListener('click', () => CW.openExternal('https://account-fyrefly.web.app'));
-  $('#accOpenResetBtn')?.addEventListener('click', () => CW.openExternal('https://account-fyrefly.web.app'));
 }
 
 function shouldShowLogin() {
@@ -870,7 +868,7 @@ async function boot() {
   S.projects = projData?.projects || [];
   S.activeProject = projData?.activeProject || null;
 
-  $('#appVersionBadge').textContent = `v${info.version || '2.4.0'}`;
+  $('#appVersionBadge').textContent = `v${info.version || '2.5.0'}`;
   applyThemeUI(S.settings.theme || 'light');
   setMode(S.settings.defaultMode || 'copilot');
   setThink(S.settings.think || 'low');
@@ -6649,7 +6647,7 @@ projZoneDrop.addEventListener('drop', async (e) => {
 boot().catch((e) => toast(`Startup error: ${e.message}`, 5000));
 
 /* ============================================================================
- * Integrated Live Browser Pane + AI Browser Tools Bridge (v2.4.0)
+ * Integrated Live Browser Pane + AI Browser Tools Bridge (v2.5.0)
  * ============================================================================ */
 (() => {
   const wv = document.getElementById('browserWebview');

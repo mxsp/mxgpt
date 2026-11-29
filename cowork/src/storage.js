@@ -608,8 +608,24 @@ function activateProviderProfile(id) {
   return saveSettings(patch);
 }
 
-// ---- Token Usage Statistics & 2-Tier Limits (Fast = Unlimited; Smart = 4h + Daily limits)
+// ---- Token Usage Statistics & 2-Tier Limits (Account-Specific; Fast = Unlimited; Smart = 4h + Weekly limits)
+function getActiveAccountKey(cfg = getSettings()) {
+  const u = String(cfg?.username || '').trim().toLowerCase();
+  if (u) return u;
+  return cfg?.endpointType === 'ollama' ? 'local-ollama' : 'guest';
+}
+
+function filterUsageByAccount(arr, accountKey) {
+  const target = String(accountKey || getActiveAccountKey()).trim().toLowerCase();
+  return arr.filter((e) => {
+    const recAcc = String(e.account || '').trim().toLowerCase();
+    if (recAcc) return recAcc === target;
+    return target === 'guest' || target === 'local-ollama';
+  });
+}
+
 function recordUsage({
+  account = '',
   chatId = '',
   chatTitle = '',
   model = '',
@@ -638,6 +654,7 @@ function recordUsage({
   const entry = {
     ts: now,
     day,
+    account: String(account || getActiveAccountKey()).trim().toLowerCase(),
     chatId: String(chatId || ''),
     chatTitle: String(chatTitle || '').slice(0, 80),
     model: String(model || 'unknown'),
@@ -650,14 +667,15 @@ function recordUsage({
     tokensPerSec: tps,
   };
   arr.push(entry);
-  writeJson(USAGE_FILE, arr.slice(-4000));
+  writeJson(USAGE_FILE, arr.slice(-8000));
   return entry;
 }
 
-function getUsageLimitsStatus() {
+function getUsageLimitsStatus(accountKey = null) {
   const cfg = getSettings();
+  const activeAccount = String(accountKey || getActiveAccountKey(cfg)).trim().toLowerCase();
   const log = readJson(USAGE_FILE, []);
-  const arr = Array.isArray(log) ? log : [];
+  const arr = filterUsageByAccount(Array.isArray(log) ? log : [], activeAccount);
   const now = Date.now();
   const FOUR_HOURS = 4 * 60 * 60 * 1000;
   const SEVEN_DAYS = 7 * 24 * 60 * 60 * 1000;
@@ -696,6 +714,7 @@ function getUsageLimitsStatus() {
   const exceededWeekly = !overboost && limitWeekly > 0 && smartWeekly >= limitWeekly;
 
   return {
+    account: activeAccount,
     overboost,
     fast: {
       unlimited: true,
@@ -722,9 +741,10 @@ function getUsageLimitsStatus() {
   };
 }
 
-function getUsageStats() {
+function getUsageStats(accountKey = null) {
+  const activeAccount = String(accountKey || getActiveAccountKey()).trim().toLowerCase();
   const log = readJson(USAGE_FILE, []);
-  const arr = Array.isArray(log) ? log : [];
+  const arr = filterUsageByAccount(Array.isArray(log) ? log : [], activeAccount);
   const totals = {
     requests: 0,
     promptTokens: 0,
@@ -798,8 +818,9 @@ function getUsageStats() {
   totals.avgTokensPerSec = tpsCnt ? Number((tpsSum / tpsCnt).toFixed(1)) : 0;
 
   return {
+    account: activeAccount,
     totals,
-    limits: getUsageLimitsStatus(),
+    limits: getUsageLimitsStatus(activeAccount),
     byDay: [...byDayMap.values()].sort((a, b) => a.day.localeCompare(b.day)),
     byModel: [...byModelMap.values()]
       .map((m) => ({
@@ -825,9 +846,17 @@ function getUsageStats() {
   };
 }
 
-function resetUsageStats() {
-  writeJson(USAGE_FILE, []);
-  return { ok: true };
+function resetUsageStats(accountKey = null) {
+  const target = String(accountKey || getActiveAccountKey()).trim().toLowerCase();
+  const log = readJson(USAGE_FILE, []);
+  const arr = Array.isArray(log) ? log : [];
+  const remaining = arr.filter((e) => {
+    const recAcc = String(e.account || '').trim().toLowerCase();
+    if (recAcc) return recAcc !== target;
+    return !(target === 'guest' || target === 'local-ollama');
+  });
+  writeJson(USAGE_FILE, remaining);
+  return { ok: true, account: target };
 }
 
 // ---- Reusable Slash Workflows (/meeting-notes, /weekly-update, custom team playbooks)
