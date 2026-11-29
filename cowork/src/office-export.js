@@ -1209,6 +1209,188 @@ function buildPptxBuffer({ title = 'mx-Cowork Presentation', subtitle = '', slid
   ]);
 }
 
+// ---- PowerPoint (.pptx) Structured Slide Reader
+function parsePptxBuffer(buf) {
+  const entries = readZipEntries(buf);
+  const slideFiles = [...entries.keys()]
+    .filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
+    .sort((a, b) => Number(a.match(/slide(\d+)/i)?.[1] || 0) - Number(b.match(/slide(\d+)/i)?.[1] || 0));
+
+  const extractParas = (xml) => {
+    const paras = [];
+    for (const pm of xml.matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/gi)) {
+      const text = [...pm[1].matchAll(/<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/gi)]
+        .map((t) => xmlUnesc(t[1]))
+        .join('')
+        .trim();
+      if (text) paras.push(text);
+    }
+    return paras;
+  };
+
+  const slides = slideFiles.map((sf, idx) => {
+    const num = Number(sf.match(/slide(\d+)/i)?.[1] || (idx + 1));
+    const paras = extractParas(entries.get(sf).toString('utf8'));
+    const notesBuf = entries.get(`ppt/notesSlides/notesSlide${num}.xml`);
+    const notes = notesBuf ? extractParas(notesBuf.toString('utf8')).join(' ').trim() : '';
+    return {
+      slideNumber: num,
+      title: paras[0] || `Slide ${num}`,
+      bullets: paras.slice(1),
+      notes,
+    };
+  });
+
+  const text = slides.map((s) =>
+    [
+      `=== Slide ${s.slideNumber}: ${s.title} ===`,
+      ...s.bullets.map((b) => `- ${b}`),
+      s.notes ? `[Speaker Notes] ${s.notes}` : '',
+    ].filter(Boolean).join('\n')
+  ).join('\n\n');
+
+  return { slides, text };
+}
+
+// ---- LibreOffice / OpenDocument Calc (.ods) Spreadsheet Parser
+function parseOdsBuffer(buf) {
+  const entries = readZipEntries(buf);
+  const contentBuf = entries.get('content.xml');
+  if (!contentBuf) return { sheets: [{ name: 'Sheet1', rows: [['']] }] };
+  const xml = contentBuf.toString('utf8');
+  const sheets = [];
+
+  for (const tm of xml.matchAll(/<table:table\b([^>]*)>([\s\S]*?)<\/table:table>/gi)) {
+    const tAttr = tm[1] || '';
+    const tBody = tm[2] || '';
+    const nameM = tAttr.match(/table:name="([^"]+)"/i);
+    const sheetName = nameM ? xmlUnesc(nameM[1]) : `Sheet${sheets.length + 1}`;
+    const rows = [];
+
+    for (const rm of tBody.matchAll(/<table:table-row\b[^>]*>([\s\S]*?)<\/table:table-row>/gi)) {
+      const rBody = rm[1] || '';
+      const row = [];
+      for (const cm of rBody.matchAll(/<table:(?:table-cell|covered-table-cell)\b([^>]*)(?:\/>|>([\s\S]*?)<\/table:(?:table-cell|covered-table-cell)>)/gi)) {
+        const cAttr = cm[1] || '';
+        const cBody = cm[2] || '';
+        const repM = cAttr.match(/table:number-columns-repeated="(\d+)"/i);
+        const rep = Math.min(200, Math.max(1, Number(repM?.[1] || 1)));
+        const formulaM = cAttr.match(/table:formula="([^"]+)"/i);
+        const paras = [...cBody.matchAll(/<text:p\b[^>]*>([\s\S]*?)<\/text:p>/gi)]
+          .map((p) => xmlUnesc(p[1].replace(/<[^>]+>/g, '')))
+          .join('\n')
+          .trim();
+        let val = paras;
+        if (!val && formulaM) {
+          val = '=' + xmlUnesc(formulaM[1]).replace(/^of:=/i, '').replace(/\[(\.?[A-Z]+\d+(?::\.?[A-Z]+\d+)?)\]/gi, (_, ref) => ref.replace(/\./g, ''));
+        }
+        if (rep > 1 && !val && row.length > 0) {
+          if (rep <= 24) {
+            for (let k = 0; k < rep; k++) row.push('');
+          }
+        } else {
+          for (let k = 0; k < rep; k++) row.push(val);
+        }
+      }
+      // Trim trailing empty cells
+      while (row.length > 0 && row[row.length - 1] === '') row.pop();
+      if (row.some((v) => v !== '')) rows.push(row);
+    }
+
+    const maxCols = rows.reduce((m, r) => Math.max(m, r.length), 1);
+    const normalized = rows.map((r) => {
+      const out = [...r];
+      while (out.length < maxCols) out.push('');
+      return out;
+    });
+    sheets.push({ name: sheetName, rows: normalized.length ? normalized : [['']] });
+  }
+
+  return { sheets: sheets.length ? sheets : [{ name: 'Sheet1', rows: [['']] }] };
+}
+
+// ---- Rich Text Format (.rtf) Extractor
+function extractRtfText(raw) {
+  let s = String(raw || '');
+  // Strip non-content destination groups safely using brace depth
+  const skipRe = /\{\\\*?(?:fonttbl|colortbl|stylesheet|info|pict|header|footer|object)\b/i;
+  let m;
+  while ((m = skipRe.exec(s)) !== null) {
+    let depth = 0;
+    let end = m.index;
+    for (let i = m.index; i < s.length; i++) {
+      if (s[i] === '{') depth++;
+      else if (s[i] === '}') {
+        depth--;
+        if (depth <= 0) { end = i + 1; break; }
+      }
+    }
+    s = s.slice(0, m.index) + ' ' + s.slice(Math.max(end, m.index + 1));
+  }
+  s = s.replace(/\\par\b\s?/gi, '\n').replace(/\\line\b\s?/gi, '\n').replace(/\\tab\b\s?/gi, '\t');
+  s = s.replace(/\\u(-?\d+)\??/g, (_, n) => {
+    const code = Number(n);
+    return String.fromCharCode(code < 0 ? code + 65536 : code);
+  });
+  s = s.replace(/\\'([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+  s = s.replace(/\\[a-z]+-?\d*\s?/gi, '');
+  s = s.replace(/[{}]/g, '');
+  return s.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// ---- Outlook / RFC-5322 Email (.eml) Parser
+function parseEmlText(raw) {
+  const src = String(raw || '').replace(/\r\n/g, '\n');
+  const sepIdx = src.indexOf('\n\n');
+  const headerPart = sepIdx >= 0 ? src.slice(0, sepIdx) : src;
+  let bodyPart = sepIdx >= 0 ? src.slice(sepIdx + 2) : '';
+
+  const getHeader = (name) => {
+    const m = headerPart.match(new RegExp(`^${name}:\\s*(.+?)(?=\\n[^\\s]|$)`, 'ims'));
+    return m ? m[1].replace(/\n[ \t]+/g, ' ').trim() : '';
+  };
+
+  const from = getHeader('From');
+  const to = getHeader('To');
+  const date = getHeader('Date');
+  const subject = getHeader('Subject');
+
+  // If multipart, prefer text/plain part, otherwise strip HTML tags
+  const boundaryM = headerPart.match(/boundary="?([^";\n]+)"?/i);
+  if (boundaryM) {
+    const parts = bodyPart.split('--' + boundaryM[1]);
+    const plainPart = parts.find((p) => /content-type:\s*text\/plain/i.test(p));
+    const htmlPart = parts.find((p) => /content-type:\s*text\/html/i.test(p));
+    const chosen = plainPart || htmlPart || '';
+    if (chosen) {
+      const pSep = chosen.indexOf('\n\n');
+      let pBody = pSep >= 0 ? chosen.slice(pSep + 2) : chosen;
+      if (/content-transfer-encoding:\s*quoted-printable/i.test(chosen)) {
+        pBody = pBody.replace(/=\n/g, '').replace(/=([0-9A-F]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
+      } else if (/content-transfer-encoding:\s*base64/i.test(chosen)) {
+        try { pBody = Buffer.from(pBody.replace(/\s+/g, ''), 'base64').toString('utf8'); } catch {}
+      }
+      if (!plainPart && htmlPart) {
+        pBody = pBody.replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+      }
+      bodyPart = pBody.trim();
+    }
+  } else if (/content-transfer-encoding:\s*quoted-printable/i.test(headerPart)) {
+    bodyPart = bodyPart.replace(/=\n/g, '').replace(/=([0-9A-F]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
+  }
+
+  const lines = [
+    subject ? `Subject: ${subject}` : '',
+    from ? `From: ${from}` : '',
+    to ? `To: ${to}` : '',
+    date ? `Date: ${date}` : '',
+    '',
+    bodyPart.trim(),
+  ].filter((x, i) => i < 4 ? Boolean(x) : true);
+
+  return { from, to, date, subject, body: bodyPart.trim(), text: lines.join('\n').trim() };
+}
+
 function summarizeTable(rows = []) {
   if (!Array.isArray(rows) || !rows.length) return '';
   const headers = rows[0] || [];
@@ -1376,6 +1558,10 @@ module.exports = {
   buildDocxBuffer,
   fillDocxTemplate,
   buildPptxBuffer,
+  parsePptxBuffer,
+  parseOdsBuffer,
+  extractRtfText,
+  parseEmlText,
   buildXlsxBuffer,
   extractTablesFromMarkdown,
   parseCsvText,

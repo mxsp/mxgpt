@@ -102,6 +102,10 @@ const DEFAULT_SETTINGS = {
   mcpServers: [],
   disabledSkills: [],
   sidebarScope: 'projects', // 'quick' | 'projects'
+  // Pi Coding Subagent configuration
+  piAgentEngine: 'auto', // 'auto' | 'cli' | 'builtin'
+  piCliPath: '',
+  piCliModel: '',
 };
 
 function readJson(file, fallback) {

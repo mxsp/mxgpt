@@ -34,6 +34,7 @@ const docIndex = require('./doc-index');
 const automations = require('./automations');
 const mcpClient = require('./mcp-client');
 const skillsEngine = require('./skills-engine');
+const piAgent = require('./pi-agent');
 
 const ACTIVE_RUNS = new Map(); // chatId -> AbortController
 let mainWindow = null;
@@ -851,6 +852,7 @@ function registerIpc() {
         fileActions: result.fileActions || [],
         tableEdits: result.tableEdits || [],
         codeRuns: result.codeRuns || [],
+        interactivePrompts: result.interactivePrompts || [],
         shieldSummary: result.shieldSummary || null,
         ts: Date.now(),
       };
@@ -1055,6 +1057,13 @@ function registerIpc() {
     const ws = localFiles.getWorkspace();
     const dept = opts?.department || storage.getSettings().departmentProfile || 'obsolescence';
     return skillsEngine.scaffoldWorkspaceCompanyStructure(ws, dept);
+  });
+  ipcMain.handle('pi:detect', () => piAgent.detectPiCli(storage.getSettings().piCliPath || ''));
+  ipcMain.handle('files:openNative', async (_, relPath) => {
+    const { abs, rel } = localFiles.resolveSafe(relPath || '');
+    const err = await shell.openPath(abs);
+    if (err) throw new Error(err);
+    return { ok: true, path: rel };
   });
 
   // ---- Real Office & PDF Exports (.docx, .xlsx, .pdf, .ics)

@@ -25,6 +25,7 @@ const officeExport = require('./office-export');
 const pacific = require('./pacific');
 const mcpClient = require('./mcp-client');
 const skillsEngine = require('./skills-engine');
+const piAgent = require('./pi-agent');
 
 const ROLE_META = {
   web_research: { role: 'researcher', label: 'Web Search' },
@@ -680,6 +681,41 @@ function buildNativeTools(toolsCfg, resolvedExecTarget = 'container') {
       },
     },
   });
+  if (toolsCfg.osFiles && toolsCfg.container) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'delegate_pi_coder',
+        description: 'Delegate a focused multi-file coding, debugging, refactoring, or test-fixing task to the Pi Coding Subagent (read, edit, write, bash). Runs autonomously and returns modified files + verification output.',
+        parameters: {
+          type: 'object',
+          properties: {
+            task: { type: 'string', description: 'Clear, specific coding objective and acceptance criteria' },
+            files: { type: 'array', items: { type: 'string' }, description: 'Relevant relative file paths to preload' },
+            verify_command: { type: 'string', description: 'Optional test/lint/build command Pi must pass before finishing' },
+            max_steps: { type: 'integer', description: 'Max subagent steps (default 14)' },
+          },
+          required: ['task'],
+        },
+      },
+    });
+  }
+  tools.push({
+    type: 'function',
+    function: {
+      name: 'ask_user',
+      description: 'Ask the user an interactive multiple-choice question when a key decision or preference is needed before proceeding (renders clickable option pills in the chat).',
+      parameters: {
+        type: 'object',
+        properties: {
+          question: { type: 'string', description: 'Short, clear question for the user' },
+          options: { type: 'array', items: { type: 'string' }, description: '2 to 5 concise clickable choices' },
+          context: { type: 'string', description: 'Optional 1-line context or recommendation' },
+        },
+        required: ['question', 'options'],
+      },
+    },
+  });
   return tools;
 }
 
@@ -972,6 +1008,7 @@ async function runAgenticToolLoop({
     codeRuns: [],
     savedNotes: [],
     savedTasks: [],
+    interactivePrompts: [],
   };
 
   for (let round = 0; round <= maxRounds; round++) {
@@ -1014,10 +1051,31 @@ async function runAgenticToolLoop({
       return { res: lastRes, finalMessages: curMessages, executedBlocks, pendingCalls: [] };
     }
 
+    // Interactive ask_user pauses the loop immediately and presents clickable options in chat
+    const askCall = calls.find((tc) => String(tc?.name || '').toLowerCase() === 'ask_user');
+    if (askCall) {
+      const a = maskDeep(askCall.args || {}, unmask);
+      const q = String(a.question || '').trim();
+      const opts = Array.isArray(a.options) ? a.options.map((o) => String(o).trim()).filter(Boolean).slice(0, 6) : [];
+      if (q) {
+        const promptObj = {
+          id: storage.newId('ask'),
+          question: q,
+          options: opts.length ? opts : ['Proceed', 'Cancel'],
+          context: String(a.context || '').slice(0, 240),
+          answered: false,
+        };
+        executedBlocks.interactivePrompts.push(promptObj);
+        onEvent?.('interactive_prompt', executedBlocks.interactivePrompts);
+        return { res: lastRes, finalMessages: curMessages, executedBlocks, pendingCalls: [] };
+      }
+    }
+
     // Check if any call requires manual user approval before we can continue the closed loop
     const needsApproval = calls.some((tc) => {
       const name = String(tc?.name || '').toLowerCase();
-      if (READ_ONLY_TOOL_NAMES.has(name) || name === 'save_memory') return false;
+      if (READ_ONLY_TOOL_NAMES.has(name) || name === 'save_memory' || name === 'ask_user') return false;
+      if (name === 'delegate_pi_coder') return !(effAutoEdits && effAutoCode);
       if (mcpMetaByQualified?.has(name)) {
         const meta = mcpMetaByQualified.get(name);
         return meta.mode === 'approval' && !effAutoEdits;
@@ -1074,6 +1132,30 @@ async function runAgenticToolLoop({
         if (READ_ONLY_TOOL_NAMES.has(name)) {
           toolResultText = await executeReadOnlyTool(tc, { workspace, unmask, onEvent, onUiAction, onBrowserAction });
           if (/^Tool error \(/i.test(toolResultText)) didFail = true;
+        } else if (name === 'delegate_pi_coder' && toolsCfg.osFiles && toolsCfg.container) {
+          try {
+            const piRes = await piAgent.runPiCodingSubagent({
+              task: String(args.task || '').trim(),
+              files: Array.isArray(args.files) ? args.files : [],
+              verifyCommand: String(args.verify_command || args.verifyCommand || ''),
+              workspace,
+              model,
+              execTarget: resolvedExecTarget,
+              maxSteps: args.max_steps || args.maxSteps || 14,
+              mask,
+              unmask,
+              signal,
+              onEvent,
+            });
+            toolResultText = [
+              `[Pi Coding Subagent (${piRes.engine}) completed in ${((piRes.elapsedMs || 0) / 1000).toFixed(1)}s]`,
+              piRes.touchedFiles?.length ? `Modified files: ${piRes.touchedFiles.join(', ')}` : '',
+              piRes.summary,
+            ].filter(Boolean).join('\n');
+          } catch (e) {
+            didFail = true;
+            toolResultText = `✗ Pi Coding Subagent failed: ${e.message}`;
+          }
         } else if (mcpMetaByQualified?.has(name)) {
           const meta = mcpMetaByQualified.get(name);
           const wid = storage.newId('mcp');
@@ -1624,7 +1706,7 @@ function buildSystemPrompt({
         : '- Execute: run_code (isolated container at /workspace)') : '',
       toolsCfg.notes ? '- Memory: save_memory' : '',
       '- Integrated Live Browser: browser_open (open any http/https URL like http://127.0.0.1:5000 directly inside mx-Cowork\'s integrated browser pane), browser_read (inspect live DOM text, interactive elements & console errors), browser_click, browser_type, browser_eval, browser_navigate (back/forward/reload/scroll), browser_screenshot (capture PNG)',
-      '- App & OS Integration: open_url (opens in integrated browser by default, or OS browser with external:true), open_in_sidebar (open browser/files/graph/tasks/notes/artifact pane), create_task (add tasks to Project Tasks board), load_skill (load full company department playbooks on demand)',
+      '- App & OS Integration: open_url (opens in integrated browser by default, or OS browser with external:true), open_in_sidebar (open browser/files/graph/tasks/notes/artifact pane), create_task (add tasks to Project Tasks board), load_skill (load full company department playbooks on demand), ask_user (present interactive clickable choices when a user decision is needed), delegate_pi_coder (delegate heavy multi-file coding/debugging/test-fixing to the Pi Coding Subagent)',
       '- IMPORTANT: Whenever the user asks to open, preview, run, or test a web app/URL in the browser (or integrated browser), CALL browser_open(url) directly — NEVER tell the user to copy-paste the URL manually!',
       'CRITICAL: Never duplicate native tool calls as fenced ```file-actions, ```code-run, or ```table-edits JSON blocks in Markdown.',
     ].filter(Boolean).join('\n');
@@ -2366,6 +2448,7 @@ async function runCoworkTurn({
       codeRuns,
       savedNotes,
       savedTasks,
+      interactivePrompts: loopExecutedBlocks?.interactivePrompts || [],
       wasAutoSynthesized,
     };
   }
@@ -2720,6 +2803,7 @@ Rules:
     codeRuns,
     savedNotes,
     savedTasks,
+    interactivePrompts: synthExecutedBlocks?.interactivePrompts || [],
     wasAutoSynthesized,
   };
 }

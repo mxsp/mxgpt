@@ -281,6 +281,27 @@ async function readTextContent(absPath, maxChars = 40000) {
     const buf = await fsp.readFile(absPath);
     return extractPdfText(buf).slice(0, maxChars);
   }
+  if (ext === '.pptx') {
+    const buf = await fsp.readFile(absPath);
+    const parsed = officeExport.parsePptxBuffer(buf);
+    return (parsed.text || extractZipXmlText(buf)).slice(0, maxChars);
+  }
+  if (ext === '.ods') {
+    const buf = await fsp.readFile(absPath);
+    const parsed = officeExport.parseOdsBuffer(buf);
+    const text = (parsed.sheets || []).map((s) =>
+      `[Sheet: ${s.name}]\n` + (s.rows || []).slice(0, 120).map((r) => r.join(' | ')).join('\n')
+    ).join('\n\n');
+    return text.slice(0, maxChars);
+  }
+  if (ext === '.rtf') {
+    const raw = await fsp.readFile(absPath, 'utf8');
+    return officeExport.extractRtfText(raw).slice(0, maxChars);
+  }
+  if (ext === '.eml') {
+    const raw = await fsp.readFile(absPath, 'utf8');
+    return officeExport.parseEmlText(raw).text.slice(0, maxChars);
+  }
   if (OFFICE_EXTS.has(ext)) {
     const buf = await fsp.readFile(absPath);
     const txt = extractZipXmlText(buf);
@@ -1002,9 +1023,11 @@ async function parseTableFile(relPath, baseDir = getWorkspace(), { preserveFormu
   const { abs, rel } = resolveSafe(relPath, baseDir);
   const name = path.basename(abs);
   const ext = path.extname(name).toLowerCase();
-  if (ext === '.xlsx') {
+  if (ext === '.xlsx' || ext === '.ods') {
     const buf = await fsp.readFile(abs);
-    const parsed = officeExport.parseXlsxBuffer(buf, { preserveFormulas });
+    const parsed = ext === '.ods'
+      ? officeExport.parseOdsBuffer(buf)
+      : officeExport.parseXlsxBuffer(buf, { preserveFormulas });
     const sheets = parsed.sheets || [{ name: 'Sheet1', rows: [['']] }];
     const enrichedSheets = sheets.map((s) => {
       const sliced = s.rows.slice(0, 600);
@@ -1015,7 +1038,7 @@ async function parseTableFile(relPath, baseDir = getWorkspace(), { preserveFormu
       path: rel,
       name,
       ext,
-      editable: true,
+      editable: ext === '.xlsx',
       delimiter: ',',
       sheets: enrichedSheets,
       rows: enrichedSheets[0].rows,
@@ -1198,7 +1221,7 @@ async function applyTableEditToFile(te, baseDir = getWorkspace()) {
 
 async function listOfficeFiles(baseDir = getWorkspace(), maxFiles = 40) {
   const root = path.resolve(baseDir);
-  const OFFICE_LIST_EXTS = new Set(['.xlsx', '.csv', '.tsv', '.docx', '.pdf', '.pptx', '.odt', '.ods']);
+  const OFFICE_LIST_EXTS = new Set(['.xlsx', '.ods', '.csv', '.tsv', '.docx', '.odt', '.rtf', '.pdf', '.pptx', '.odp', '.eml', '.ics']);
   const found = [];
   let scanned = 0;
 

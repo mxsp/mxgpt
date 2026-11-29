@@ -156,6 +156,8 @@ contextBridge.exposeInMainWorld('cowork', {
   clearMcpCache: () => ipcRenderer.invoke('mcp:clearCache'),
   listCompanySkills: () => ipcRenderer.invoke('skills:list'),
   scaffoldCompanyWorkspace: (opts) => ipcRenderer.invoke('skills:scaffold', opts),
+  detectPiCli: () => ipcRenderer.invoke('pi:detect'),
+  openFileNative: (relPath) => ipcRenderer.invoke('files:openNative', relPath),
 
   // Reusable Slash Workflows Library
   listWorkflows: () => ipcRenderer.invoke('workflows:list'),

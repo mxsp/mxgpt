@@ -164,7 +164,7 @@
         <span class="upd-dot" id="updDot" hidden></span>
         <svg><use href="#i-download"/></svg>
         <span id="updBtnLabel">Updates</span>
-        <span class="upd-ver" id="appVersionBadge">v2.1.0</span>
+        <span class="upd-ver" id="appVersionBadge">v2.1.1</span>
       </button>
       <div class="user-row">
         <button class="user-chip" id="openSettingsBtn" title="Endpoint, providers &amp; account settings">
@@ -1029,6 +1029,30 @@
             <button type="button" class="btn primary tiny" id="mcpAddBtn">+ Add</button>
           </div>
           <div class="mcp-list" id="mcpServersList"></div>
+        </div>
+
+        <div class="company-card">
+          <div class="company-card-head">
+            <div>
+              <b>Pi Coding Subagent</b>
+              <small>Minimalist 4-tool coding engineer (<code>read</code>, <code>edit</code>, <code>write</code>, <code>bash</code>) for delegated multi-file coding &amp; debugging.</small>
+            </div>
+            <span class="exec-pill" id="piCliStatusBadge">Checking…</span>
+          </div>
+          <div class="field-row">
+            <label class="field">
+              <span>Pi Subagent Engine</span>
+              <select id="setPiEngine">
+                <option value="auto">Auto (External pi CLI → Built-in 4-Tool Loop)</option>
+                <option value="builtin">Built-in 4-Tool Loop (Uses local Ollama / configured model)</option>
+                <option value="cli">External pi CLI only</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Optional pi CLI Model Override</span>
+              <input type="text" id="setPiCliModel" placeholder="Leave blank for pi default" />
+            </label>
+          </div>
         </div>
 
         <div class="company-card">

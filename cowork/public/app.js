@@ -789,7 +789,7 @@ async function boot() {
   S.projects = projData?.projects || [];
   S.activeProject = projData?.activeProject || null;
 
-  $('#appVersionBadge').textContent = `v${info.version || '2.1.0'}`;
+  $('#appVersionBadge').textContent = `v${info.version || '2.1.1'}`;
   applyThemeUI(S.settings.theme || 'light');
   setMode(S.settings.defaultMode || 'copilot');
   setThink(S.settings.think || 'low');
@@ -2296,6 +2296,44 @@ function renderPacificCouncilCard(council, isLive = false) {
   return det;
 }
 
+function renderInteractivePromptsCard(prompts = []) {
+  const wrap = document.createElement('div');
+  for (const p of prompts || []) {
+    if (!p?.question) continue;
+    const card = document.createElement('div');
+    card.className = 'ask-card';
+    card.innerHTML = `
+      <div class="ask-q">${esc(p.question)}</div>
+      ${p.context ? `<div class="ask-ctx">${esc(p.context)}</div>` : ''}
+      <div class="ask-opts"></div>
+      <div class="ask-custom-row">
+        <input type="text" placeholder="Or type a custom answer…" />
+        <button type="button" class="btn tiny primary">Reply</button>
+      </div>`;
+    const optsEl = card.querySelector('.ask-opts');
+    const sendChoice = (choice) => {
+      const txt = String(choice || '').trim();
+      if (!txt) return;
+      card.querySelectorAll('button, input').forEach((el) => { el.disabled = true; });
+      sendPrompt(txt);
+    };
+    for (const opt of p.options || []) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'ask-opt-btn';
+      b.textContent = opt;
+      b.onclick = () => sendChoice(opt);
+      optsEl.appendChild(b);
+    }
+    const inp = card.querySelector('input');
+    const btn = card.querySelector('.ask-custom-row button');
+    btn.onclick = () => sendChoice(inp.value);
+    inp.onkeydown = (e) => { if (e.key === 'Enter') sendChoice(inp.value); };
+    wrap.appendChild(card);
+  }
+  return wrap;
+}
+
 function renderStreamlinedActionGroup(m) {
   const fCount = m.fileActions?.length || 0;
   const tCount = m.tableEdits?.length || 0;
@@ -2426,6 +2464,9 @@ function renderMessages(forceScroll = true) {
       pr.className = 'prose';
       pr.innerHTML = renderMd(m.content, { msgKey, isStreaming: Boolean(m.streaming) });
       body.appendChild(pr);
+    }
+    if (m.interactivePrompts?.length) {
+      body.appendChild(renderInteractivePromptsCard(m.interactivePrompts));
     }
     if (m.graphReady) {
       const gb = document.createElement('div');
@@ -2799,6 +2840,12 @@ function handleGlobalCoworkEvent({ streamId: sid, event: ev, data: d }) {
       st.live.cardsSlot.innerHTML = '';
       const g = renderStreamlinedActionGroup(st.assistant);
       if (g) st.live.cardsSlot.appendChild(g);
+      scrollFeedIfNearBottom(true);
+    }
+  } else if (ev === 'interactive_prompt') {
+    st.assistant.interactivePrompts = d;
+    if (isViewingStream(st) && st.live?.cardsSlot?.isConnected) {
+      st.live.cardsSlot.appendChild(renderInteractivePromptsCard(d));
       scrollFeedIfNearBottom(true);
     }
   } else if (ev === 'ui_action') {
@@ -3547,7 +3594,14 @@ function renderTableEditsCard(edits) {
       replayBtn.className = 'btn tiny';
       replayBtn.textContent = 'Open Sheet';
       replayBtn.onclick = () => { openPanel('files', false); openFileInEditor(te.path); };
-      btns.append(st, replayBtn);
+      const nativeBtn = document.createElement('button');
+      nativeBtn.className = 'btn tiny';
+      nativeBtn.textContent = 'Open in Excel/App';
+      nativeBtn.title = 'Open directly in Microsoft Excel, LibreOffice Calc, or default OS app';
+      nativeBtn.onclick = async () => {
+        try { await CW.openFileNative(te.path); } catch (e) { toast(e.message, 4000); }
+      };
+      btns.append(st, replayBtn, nativeBtn);
       if (te.undoId) {
         const uBtn = document.createElement('button');
         uBtn.className = 'btn tiny'; uBtn.textContent = 'Undo';
@@ -4588,6 +4642,16 @@ function openSettings(initialTab = 'models') {
   if ($('#setDepartmentProfile')) $('#setDepartmentProfile').value = s.departmentProfile || 'general';
   if ($('#setCompanyPolicy')) $('#setCompanyPolicy').value = s.companyPolicy || '';
   if ($('#setLocalOllamaOnly')) $('#setLocalOllamaOnly').checked = !!s.localOllamaOnly;
+  if ($('#setPiEngine')) $('#setPiEngine').value = s.piAgentEngine || 'auto';
+  if ($('#setPiCliModel')) $('#setPiCliModel').value = s.piCliModel || '';
+  if ($('#piCliStatusBadge') && typeof CW.detectPiCli === 'function') {
+    $('#piCliStatusBadge').textContent = 'Checking…';
+    CW.detectPiCli().then((r) => {
+      if ($('#piCliStatusBadge')) {
+        $('#piCliStatusBadge').textContent = r?.installed ? `✓ CLI ready (${r.version || 'pi'})` : 'Built-in 4-tool mode';
+      }
+    }).catch(() => {});
+  }
   renderCompanyMcpAndSkills();
 
   $('#fetchedModelsWrap').hidden = true;
@@ -4647,6 +4711,8 @@ function collectSettingsForm() {
     departmentProfile: $('#setDepartmentProfile')?.value || 'general',
     companyPolicy: $('#setCompanyPolicy')?.value.trim() || '',
     localOllamaOnly: Boolean($('#setLocalOllamaOnly')?.checked),
+    piAgentEngine: $('#setPiEngine')?.value || 'auto',
+    piCliModel: $('#setPiCliModel')?.value.trim() || '',
     signedIn: true,
   };
 }
@@ -6242,7 +6308,7 @@ projZoneDrop.addEventListener('drop', async (e) => {
 boot().catch((e) => toast(`Startup error: ${e.message}`, 5000));
 
 /* ============================================================================
- * Integrated Live Browser Pane + AI Browser Tools Bridge (v2.1.0)
+ * Integrated Live Browser Pane + AI Browser Tools Bridge (v2.1.1)
  * ============================================================================ */
 (() => {
   const wv = document.getElementById('browserWebview');
