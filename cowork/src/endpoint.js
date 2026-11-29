@@ -1416,6 +1416,35 @@ async function chatViaMxgpt(cfg, { model, systemPrompt, messages, images = [], t
   };
 }
 
+async function fetchAdminUsage({ days = 30, domain = '', user = '' } = {}) {
+  const cfg = storage.getSettings();
+  const qs = new URLSearchParams({ days: String(days) });
+  if (domain) qs.set('domain', domain);
+  if (user) qs.set('user', user);
+  const res = await mxgptFetch(cfg, `/api/admin/usage?${qs.toString()}`, { method: 'GET' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+async function fetchAdminUsageCsv({ days = 30, domain = '' } = {}) {
+  const cfg = storage.getSettings();
+  const qs = new URLSearchParams({ days: String(days) });
+  if (domain) qs.set('domain', domain);
+  const res = await mxgptFetch(cfg, `/api/admin/usage/export?${qs.toString()}`, { method: 'GET' });
+  const text = await res.text();
+  if (!res.ok) throw new Error(text.slice(0, 200) || `HTTP ${res.status}`);
+  return text;
+}
+
+async function fetchMyServerUsage({ days = 30 } = {}) {
+  const cfg = storage.getSettings();
+  const res = await mxgptFetch(cfg, `/api/usage/me?days=${encodeURIComponent(days)}`, { method: 'GET' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
 module.exports = {
   PROVIDER_PRESETS,
   MAX_CONTEXT_TOKENS,
@@ -1423,4 +1452,7 @@ module.exports = {
   testConnection,
   chatCompletion,
   resetSession,
+  fetchAdminUsage,
+  fetchAdminUsageCsv,
+  fetchMyServerUsage,
 };

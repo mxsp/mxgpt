@@ -22,6 +22,9 @@ contextBridge.exposeInMainWorld('cowork', {
 
   // Token Usage Statistics & Password-Protected Overboost
   getUsage: () => ipcRenderer.invoke('usage:get'),
+  getServerUsageMe: (opts) => ipcRenderer.invoke('usage:serverMe', opts || {}),
+  getAdminUsage: (opts) => ipcRenderer.invoke('usage:adminGet', opts || {}),
+  exportAdminUsageCsv: (opts) => ipcRenderer.invoke('usage:adminExportCsv', opts || {}),
   unlockOverboost: (password) => ipcRenderer.invoke('overboost:unlock', password),
   lockOverboost: () => ipcRenderer.invoke('overboost:lock'),
 

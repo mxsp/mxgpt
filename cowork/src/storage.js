@@ -48,13 +48,13 @@ const DEFAULT_SETTINGS = {
   username: '',
   password: '',
   apiKey: '',
-  fastModel: 'lfm3:latest',
-  smartModel: 'inkling-2-mini:latest',
-  copilotBModel: 'nemotron-3.5-lightning',
+  fastModel: 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning',
+  smartModel: 'prov:nebius-eu-west2/thinkingmachines/Inkling-2-Small',
+  copilotBModel: 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning',
   agentModel: 'lfm3:latest',
   graphMapperModel: 'lfm3:latest',
   customInstructions: '',
-  defaultMode: 'copilot', // 'fast' | 'smart' | 'copilot' | 'copilot_b'
+  defaultMode: 'auto', // 'auto' | 'fast' | 'smart' | 'pacific'
   think: 'low', // 'off' | 'low' | 'medium' | 'high'
   workspace: defaultWorkspace(),
   activeProjectId: '',
@@ -710,9 +710,8 @@ function getUsageLimitsStatus(accountKey = null) {
   }
 
   const overboost = Boolean(cfg.overboostEnabled);
-  const exceeded4h = !overboost && limit4h > 0 && smart4h >= limit4h;
-  const exceededWeekly = !overboost && limitWeekly > 0 && smartWeekly >= limitWeekly;
 
+  // Token usage limits removed — all tiers are unlimited (Overboost unlocks FyreFly Go models)
   return {
     account: activeAccount,
     overboost,
@@ -722,21 +721,21 @@ function getUsageLimitsStatus(accountKey = null) {
       requests: fastRequests,
     },
     smart: {
-      unlimited: overboost,
+      unlimited: true,
       overboost,
-      limit4h: overboost ? 0 : limit4h,
+      limit4h: 0,
       used4h: smart4h,
-      remaining4h: overboost ? null : (limit4h > 0 ? Math.max(0, limit4h - smart4h) : null),
-      pct4h: overboost ? 0 : (limit4h > 0 ? Math.min(100, Math.round((smart4h / limit4h) * 100)) : 0),
-      reset4hInMs: overboost ? 0 : (oldest4hTs ? Math.max(0, (oldest4hTs + FOUR_HOURS) - now) : 0),
-      limitWeekly: overboost ? 0 : limitWeekly,
+      remaining4h: null,
+      pct4h: 0,
+      reset4hInMs: 0,
+      limitWeekly: 0,
       usedWeekly: smartWeekly,
-      remainingWeekly: overboost ? null : (limitWeekly > 0 ? Math.max(0, limitWeekly - smartWeekly) : null),
-      pctWeekly: overboost ? 0 : (limitWeekly > 0 ? Math.min(100, Math.round((smartWeekly / limitWeekly) * 100)) : 0),
-      resetWeeklyInMs: overboost ? 0 : (oldestWeeklyTs ? Math.max(0, (oldestWeeklyTs + SEVEN_DAYS) - now) : 0),
-      exceeded4h,
-      exceededWeekly,
-      allowed: overboost || (!exceeded4h && !exceededWeekly),
+      remainingWeekly: null,
+      pctWeekly: 0,
+      resetWeeklyInMs: 0,
+      exceeded4h: false,
+      exceededWeekly: false,
+      allowed: true,
     },
   };
 }

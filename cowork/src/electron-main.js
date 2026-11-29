@@ -338,6 +338,20 @@ function registerIpc() {
 
   // ---- Token Usage Statistics & 2-Tier Limits (no reset allowed to protect limits)
   ipcMain.handle('usage:get', () => storage.getUsageStats());
+  ipcMain.handle('usage:serverMe', (_, opts) => endpoint.fetchMyServerUsage(opts || {}));
+  ipcMain.handle('usage:adminGet', (_, opts) => endpoint.fetchAdminUsage(opts || {}));
+  ipcMain.handle('usage:adminExportCsv', async (_, opts) => {
+    const csv = await endpoint.fetchAdminUsageCsv(opts || {});
+    const days = opts?.days ?? 30;
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: 'Export Company Usage CSV',
+      defaultPath: path.join(localFiles.getWorkspace(), `fyrefly-usage-${days}d.csv`),
+      filters: [{ name: 'CSV Spreadsheet', extensions: ['csv'] }],
+    });
+    if (res.canceled || !res.filePath) return { canceled: true };
+    fs.writeFileSync(res.filePath, csv, 'utf8');
+    return { canceled: false, filePath: res.filePath };
+  });
 
   // ---- Artifact Save & External Preview
   ipcMain.handle('artifact:save', async (_, art) => {

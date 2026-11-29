@@ -165,7 +165,7 @@
         <span class="upd-dot" id="updDot" hidden></span>
         <svg><use href="#i-download"/></svg>
         <span id="updBtnLabel">Updates</span>
-        <span class="upd-ver" id="appVersionBadge">v2.6.0</span>
+        <span class="upd-ver" id="appVersionBadge">v2.7.5</span>
       </button>
       <div class="user-row">
         <button class="user-chip" id="openSettingsBtn" title="Endpoint, providers &amp; account settings">
@@ -298,13 +298,12 @@
               </button>
             </div>
             <div class="c-right">
-              <div class="mode-control" id="modeControl" data-mode="copilot" title="Fast · Smart · Copilot · Copilot (B) · Pacific Council (up to 6 arguing agents + Chief ×3 votes)">
+              <div class="mode-control" id="modeControl" data-mode="auto" title="Auto · Fast (Lightning Orchestrator) · Smart (Inkling Orchestrator) · Pacific Council">
                 <div class="mode-seg" id="modeSeg" role="radiogroup" aria-label="Execution mode">
                   <span class="mode-thumb" aria-hidden="true"></span>
-                  <button type="button" data-mode="fast" role="radio" aria-checked="false" title="Fast model direct"><svg><use href="#i-cpu"/></svg><span>Fast</span></button>
-                  <button type="button" data-mode="smart" role="radio" aria-checked="false" title="Smart model direct"><svg><use href="#i-spark"/></svg><span>Smart</span></button>
-                  <button type="button" data-mode="copilot" class="on" role="radio" aria-checked="true" title="Copilot — Smart orchestrates Fast workers &amp; local tools"><svg><use href="#i-agents"/></svg><span>Copilot</span></button>
-                  <button type="button" data-mode="copilot_b" role="radio" aria-checked="false" title="Copilot (B) — nemotron-3.5-lightning orchestrates Fast workers &amp; local tools"><svg><use href="#i-agents"/></svg><span>Copilot B</span></button>
+                  <button type="button" data-mode="auto" class="on" role="radio" aria-checked="true" title="Auto — automatically picks Fast (Lightning) or Smart (Inkling) orchestrator per task"><svg><use href="#i-spark"/></svg><span>Auto</span></button>
+                  <button type="button" data-mode="fast" role="radio" aria-checked="false" title="Fast Orchestrator — Nemotron-3.5-Lightning (Nebius Test) + full tools &amp; subagents"><svg><use href="#i-cpu"/></svg><span>Fast</span></button>
+                  <button type="button" data-mode="smart" role="radio" aria-checked="false" title="Smart Orchestrator — Inkling-2-Small (Nebius Test) + full tools &amp; subagents"><svg><use href="#i-agents"/></svg><span>Smart</span></button>
                   <button type="button" data-mode="pacific" role="radio" aria-checked="false" title="Pacific Council — up to 6 arguing specialist agents (1 vote each) + Chief (3 votes) + long-horizon execution"><svg><use href="#i-star"/></svg><span>Pacific</span></button>
                 </div>
               </div>
@@ -735,12 +734,12 @@
         <datalist id="availableModelsList"></datalist>
         <div class="field-row">
           <label class="field">
-            <span>Fast Model (Direct Fast Mode)</span>
-            <input type="text" id="setFastModel" list="availableModelsList" placeholder="lfm3:latest" />
+            <span>Fast Orchestrator Model (Nebius Test Lightning)</span>
+            <input type="text" id="setFastModel" list="availableModelsList" placeholder="prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning" />
           </label>
           <label class="field">
-            <span>Smart / Copilot Orchestrator Model</span>
-            <input type="text" id="setSmartModel" list="availableModelsList" placeholder="inkling-2-mini:latest" />
+            <span>Smart Orchestrator Model (Nebius Test Inkling)</span>
+            <input type="text" id="setSmartModel" list="availableModelsList" placeholder="prov:nebius-eu-west2/thinkingmachines/Inkling-2-Small" />
           </label>
         </div>
         <div class="field-row">
@@ -1139,7 +1138,7 @@
             <input type="text" id="accSetEmail" placeholder="name@grimm.durag.com or maximiliansp03@gmail.com" autocomplete="username" />
           </label>
           <label class="field">
-            <span>Password <small style="font-weight:400;color:var(--muted)">(optional for @grimm.durag.com &amp; maximiliansp03@gmail.com)</small></span>
+            <span>Password <small style="font-weight:400;color:var(--muted)">(optional for @grimm.durag.com)</small></span>
             <input type="password" id="accSetPassword" placeholder="Leave blank for passwordless email" autocomplete="current-password" />
           </label>
         </div>

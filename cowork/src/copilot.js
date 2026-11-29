@@ -2252,8 +2252,8 @@ async function runCoworkTurn({
   const skillsSummary = chatScope === 'quick' ? '' : skillsEngine.buildSkillsPromptSummary(workspace, deptId);
   const mcpDiscovery = await mcpClient.discoverAllEnabledTools(chatScope === 'quick' ? '' : workspace).catch(() => ({ tools: [], metaByQualified: new Map(), servers: [] }));
 
-  // ---- Direct Fast or Smart modes
-  if (mode === 'fast' || mode === 'smart') {
+  // ---- Standalone direct Fast/Smart merged into unified Orchestrator (Auto | Fast | Smart | Pacific)
+  if (false && (mode === 'fast' || mode === 'smart')) {
     const chosenModel = mode === 'fast'
       ? guardModel(cfg.fastModel, 'lfm3:latest')
       : guardModel(cfg.smartModel, 'inkling-2-mini:latest');
@@ -2453,18 +2453,36 @@ async function runCoworkTurn({
     };
   }
 
-  // ---- COPILOT (Smart), COPILOT (B), or PACIFIC COUNCIL (up to 6 arguing agents + Chief ×3 votes + long-horizon loop)
-  const isPacific = mode === 'pacific';
-  const isCopilotB = mode === 'copilot_b';
-  const orchestratorModel = isCopilotB
-    ? guardModel(cfg.copilotBModel, 'nemotron-3.5-lightning')
-    : guardModel(cfg.smartModel, 'inkling-2-mini:latest');
+  // ---- Unified Orchestrator: AUTO, FAST (Nebius Test Lightning), SMART (Nebius Test Inkling), or PACIFIC COUNCIL
+  const pickAutoMode = (userPrompt) => {
+    const p = String(userPrompt || '').trim();
+    if ((images && images.length > 0) || (pinnedFiles && pinnedFiles.length > 0)) return 'smart';
+    if (p.length > 280 || (p.match(/\n/g) || []).length >= 3) return 'smart';
+    if (/\b(architect|refactor|debug|implement|build|create|fix|analy[sz]e|compare|research|plan|strategy|design|spreadsheet|excel|xlsx|pptx|powerpoint|docx|contract|security|audit|sql|script|algorithm|optimize|migrate|deploy|test suite)\b/i.test(p)) {
+      return 'smart';
+    }
+    return 'fast';
+  };
+  const requestedMode = mode || 'auto';
+  const isPacific = requestedMode === 'pacific';
+  const autoPicked = requestedMode === 'auto' ? pickAutoMode(prompt) : null;
+  const effectiveMode = isPacific
+    ? 'pacific'
+    : (autoPicked || (requestedMode === 'copilot_b' ? 'fast' : (requestedMode === 'copilot' ? 'smart' : requestedMode)));
+  const isFastOrch = effectiveMode === 'fast';
+  const orchestratorModel = isFastOrch
+    ? guardModel(cfg.fastModel, 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning')
+    : guardModel(cfg.smartModel, 'prov:nebius-eu-west2/thinkingmachines/Inkling-2-Small');
+  const shortOrchName = orchestratorModel.replace(/^prov:[^/]+\//i, '').replace(/:latest$/, '');
   const orchestratorLabel = isPacific
-    ? `Pacific Chief · ${orchestratorModel.replace(/:latest$/, '')}`
-    : isCopilotB
-      ? `Copilot (B) · ${orchestratorModel.replace(/:latest$/, '')}`
-      : `Copilot · ${orchestratorModel.replace(/:latest$/, '')}`;
+    ? `Pacific Chief · ${shortOrchName}`
+    : autoPicked
+      ? `Auto → ${isFastOrch ? 'Fast' : 'Smart'} · ${shortOrchName}`
+      : `${isFastOrch ? 'Fast' : 'Smart'} · ${shortOrchName}`;
 
+  if (autoPicked) {
+    onEvent('phase', { phase: 'routing', label: `Auto → ${isFastOrch ? 'Fast (Lightning)' : 'Smart (Inkling)'}` });
+  }
   onEvent('phase', { phase: 'planning', label: `${orchestratorLabel} planning…` });
 
   let wsSnapshot = '';

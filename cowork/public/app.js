@@ -497,35 +497,32 @@ function updateGreeting() {
 }
 
 function modeHintText(m) {
-  const fast = (S.settings?.fastModel || 'lfm3:latest').replace(/:latest$/, '');
-  const agent = (S.settings?.agentModel || S.settings?.fastModel || 'lfm3:latest').replace(/:latest$/, '');
-  const smart = (S.settings?.smartModel || 'inkling-2-mini:latest').replace(/:latest$/, '');
-  const copB = (S.settings?.copilotBModel || 'nemotron-3.5-lightning').replace(/:latest$/, '');
-  if (m === 'fast') return `Fast: ${fast} direct`;
-  if (m === 'smart') return `Smart: ${smart} direct`;
-  if (m === 'copilot_b') return `Copilot (B): ${copB} orchestrates · ${agent} workers & local tools`;
-  if (m === 'pacific') return `Pacific Council: up to 6 arguing agents (1 vote) + Chief ${smart} (3 votes) · long-horizon loop`;
-  return `Copilot: ${smart} orchestrates · ${agent} workers & local tools`;
+  const short = (v, fb) => String(v || fb).replace(/^prov:[^/]+\//i, '').replace(/:latest$/, '');
+  const fast = short(S.settings?.fastModel, 'nvidia/Nemotron-3_5-Lightning');
+  const agent = short(S.settings?.agentModel || S.settings?.fastModel, 'lfm3');
+  const smart = short(S.settings?.smartModel, 'thinkingmachines/Inkling-2-Small');
+  if (m === 'auto') return `Auto: picks Fast (${fast}) or Smart (${smart}) orchestrator per task`;
+  if (m === 'fast') return `Fast Orchestrator: ${fast} · ${agent} workers & all local tools`;
+  if (m === 'pacific') return `Pacific Council: up to 6 arguing agents (1 vote) + Chief ${smart} (3 votes)`;
+  return `Smart Orchestrator: ${smart} · ${agent} workers & all local tools`;
 }
 
 function getModelFieldForMode(m = S.mode) {
-  if (m === 'fast') return 'fastModel';
-  if (m === 'copilot_b') return 'copilotBModel';
+  if (m === 'fast' || m === 'copilot_b') return 'fastModel';
   return 'smartModel';
 }
 
 function getActiveModelForMode(m = S.mode) {
   const s = S.settings || {};
-  if (m === 'fast') return s.fastModel || 'lfm3:latest';
-  if (m === 'copilot_b') return s.copilotBModel || 'nemotron-3.5-lightning';
-  return s.smartModel || 'inkling-2-mini:latest';
+  if (m === 'fast' || m === 'copilot_b') return s.fastModel || 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning';
+  return s.smartModel || 'prov:nebius-eu-west2/thinkingmachines/Inkling-2-Small';
 }
 
 function isFyreFlyGoModel(m) {
   return m?.badge === 'FyreFly Go' || m?.badgeKind === 'go' || m?.providerId === 'opencode-go' || /^(?:prov:)?opencode-go\//i.test(m?.name || '');
 }
 function isNebiusModel(m) {
-  return /nebius/i.test(m?.providerId || '') || /nebius/i.test(m?.name || '') || /eu-west2/i.test(m?.badge || m?.region || '');
+  return /nebius/i.test(m?.providerId || '') || /nebius/i.test(m?.name || '') || /eu-(?:west2|north1)/i.test(m?.badge || m?.region || '');
 }
 function isLocalFyreFlyModel(m) {
   return m?.badge === 'FyreFlyL' || m?.badgeKind === 'local' || (!m?.cloud && !/^(?:prov:|opencode-go\/)/i.test(m?.name || ''));
@@ -537,14 +534,32 @@ function renderAvailableModelsDropdown() {
   const overboost = Boolean(S.settings?.overboostEnabled);
   const current = getActiveModelForMode(S.mode);
   const raw = Array.isArray(S.availableModels) ? S.availableModels : [];
+  // Strict gating: FyreFly Go models are ONLY available when Overboost is enabled
   const visible = overboost
-    ? raw.filter((m) => isLocalFyreFlyModel(m) || isNebiusModel(m) || isFyreFlyGoModel(m))
-    : raw.filter((m) => isLocalFyreFlyModel(m) || isNebiusModel(m));
+    ? raw.filter((m) => isNebiusModel(m) || isLocalFyreFlyModel(m) || isFyreFlyGoModel(m))
+    : raw.filter((m) => isNebiusModel(m) || isLocalFyreFlyModel(m));
+
+  const inferRegionLabel = (m) => {
+    if (m.badge && !/FyreFly Go|FyreFlyL/i.test(m.badge)) return m.badge;
+    if (/eu-north1/i.test(m.providerId || m.name || m.region || '')) return 'FyreFly(eu-north1)';
+    if (/eu-west2/i.test(m.providerId || m.name || m.region || '')) return 'FyreFly(eu-west2)';
+    return m.cloud ? 'FyreFly Cloud' : 'FyreFlyL';
+  };
+  const inferTierBadge = (m) => {
+    if (m.tierBadge) return m.tierBadge;
+    if (/dedicated\//i.test(m.name || '')) return 'Secure';
+    if (isNebiusModel(m)) return 'Test';
+    return '';
+  };
 
   const formatOptLabel = (m) => {
-    const baseBadge = isFyreFlyGoModel(m) ? 'FyreFly Go' : (m.badge || (m.cloud ? 'FyreFly Cloud' : 'FyreFlyL'));
-    const tag = m.tierBadge ? `${baseBadge} · ${m.tierBadge}` : baseBadge;
-    const short = (m.displayName || m.name).replace(/\s*·\s*(?:OpenCode Go|FyreFly Go)$/i, '');
+    const baseBadge = isFyreFlyGoModel(m) ? 'FyreFly Go' : (isLocalFyreFlyModel(m) ? 'FyreFlyL' : inferRegionLabel(m));
+    const tier = inferTierBadge(m);
+    const tag = tier ? `${baseBadge} · ${tier}` : baseBadge;
+    const short = (m.displayName || m.name)
+      .replace(/^prov:[^/]+\//i, '')
+      .replace(/^dedicated\//i, '')
+      .replace(/\s*·\s*(?:OpenCode Go|FyreFly Go)$/i, '');
     return `[${tag}] ${short}`;
   };
 
@@ -554,8 +569,10 @@ function renderAvailableModelsDropdown() {
   if (!sel) return;
 
   sel.innerHTML = '';
+  const nebiusModels = visible.filter((m) => !isLocalFyreFlyModel(m) && isNebiusModel(m));
+  const secureModels = nebiusModels.filter((m) => inferTierBadge(m) === 'Secure');
+  const testModels = nebiusModels.filter((m) => inferTierBadge(m) !== 'Secure');
   const localModels = visible.filter(isLocalFyreFlyModel);
-  const regionModels = visible.filter((m) => !isLocalFyreFlyModel(m) && isNebiusModel(m));
   const goModels = overboost ? visible.filter(isFyreFlyGoModel) : [];
 
   const addOptions = (parent, list) => {
@@ -567,22 +584,28 @@ function renderAvailableModelsDropdown() {
     }
   };
 
+  // Focus on FyreFly non-Go models first: Secure Dedicated -> Cloud Test -> Local FyreFlyL -> (Overboost-only FyreFly Go)
+  if (secureModels.length) {
+    const g = document.createElement('optgroup');
+    g.label = '★ FyreFly Secure (Dedicated)';
+    addOptions(g, secureModels);
+    sel.appendChild(g);
+  }
+  if (testModels.length) {
+    const g = document.createElement('optgroup');
+    g.label = 'FyreFly Cloud (Test)';
+    addOptions(g, testModels);
+    sel.appendChild(g);
+  }
   if (localModels.length) {
     const g = document.createElement('optgroup');
     g.label = 'FyreFlyL · Local Models';
     addOptions(g, localModels);
     sel.appendChild(g);
   }
-  if (regionModels.length) {
-    const regions = [...new Set(regionModels.map((m) => m.badge || 'FyreFly(eu-west2)'))].join(', ');
-    const g = document.createElement('optgroup');
-    g.label = `${regions} · Nebius`;
-    addOptions(g, regionModels);
-    sel.appendChild(g);
-  }
   if (goModels.length) {
     const g = document.createElement('optgroup');
-    g.label = '⚡ FyreFly Go';
+    g.label = '⚡ FyreFly Go (Overboost)';
     addOptions(g, goModels);
     sel.appendChild(g);
   }
@@ -617,15 +640,16 @@ function renderOverboostUI() {
 }
 
 function setMode(m) {
-  S.mode = m;
-  $('#modeControl').dataset.mode = m;
+  const norm = m === 'copilot' ? 'smart' : (m === 'copilot_b' ? 'fast' : (['auto', 'fast', 'smart', 'pacific'].includes(m) ? m : 'auto'));
+  S.mode = norm;
+  $('#modeControl').dataset.mode = norm;
   $$('#modeSeg button').forEach((b) => {
-    const on = b.dataset.mode === m;
+    const on = b.dataset.mode === norm;
     b.classList.toggle('on', on);
     b.setAttribute('aria-checked', String(on));
   });
-  $('#modeHint').textContent = modeHintText(m);
-  $('#topModel').textContent = m === 'fast' ? 'Fast' : m === 'smart' ? 'Smart' : m === 'copilot_b' ? 'Copilot (B)' : m === 'pacific' ? 'Pacific' : 'Copilot';
+  $('#modeHint').textContent = modeHintText(norm);
+  $('#topModel').textContent = norm === 'auto' ? 'Auto' : norm === 'fast' ? 'Fast' : norm === 'smart' ? 'Smart' : 'Pacific';
   renderAvailableModelsDropdown();
 }
 
@@ -755,7 +779,7 @@ function wireAccountSettingsOnce() {
     const st = $('#accSetStatus');
     if (!email) { if (st) st.textContent = 'Enter your email or username.'; return; }
     if (!password && !isPasswordlessEmail(email)) {
-      if (st) st.textContent = 'Password required (unless using @grimm.durag.com or maximiliansp03@gmail.com).';
+      if (st) st.textContent = 'Password required (passwordless login is only enabled for @grimm.durag.com).';
       return;
     }
     if (st) st.textContent = 'Signing in & verifying connection…';
@@ -787,7 +811,7 @@ function shouldShowLogin() {
   const s = S.settings || {};
   if (s.signedIn) return false;
   if (s.endpointType === 'ollama') return false;
-  if (s.endpointType === 'mxgpt' && s.username && (s.hasPassword || /^(maximiliansp03@gmail\.com|[^@\s]+@grimm\.durag\.com)$/i.test(String(s.username).trim()))) return false;
+  if (s.endpointType === 'mxgpt' && s.username && (s.hasPassword || /^[^@\s]+@grimm\.durag\.com$/i.test(String(s.username).trim()))) return false;
   if ((s.endpointType === 'openai' || s.endpointType === 'anthropic') && s.hasApiKey) return false;
   return true;
 }
@@ -868,7 +892,7 @@ async function boot() {
   S.projects = projData?.projects || [];
   S.activeProject = projData?.activeProject || null;
 
-  $('#appVersionBadge').textContent = `v${info.version || '2.6.0'}`;
+  $('#appVersionBadge').textContent = `v${info.version || '2.7.5'}`;
   applyThemeUI(S.settings.theme || 'light');
   setMode(S.settings.defaultMode || 'copilot');
   setThink(S.settings.think || 'low');
@@ -4903,7 +4927,8 @@ async function renderUsagePanel() {
           <thead><tr><th>Chat</th><th>Last Model</th><th class="num">Reqs</th><th class="num">Total Tokens</th></tr></thead>
           <tbody>${chatRows}</tbody>
         </table>
-      </div>`;
+      </div>
+      <div id="adminUsageMount"></div>`;
 
     $('#usageRefreshBtn', root).onclick = () => renderUsagePanel();
     $$('[data-usage-chat]', root).forEach((row) => {
@@ -4914,8 +4939,165 @@ async function renderUsagePanel() {
         openChat(cid);
       };
     });
+
+    // Exclusive Company & Per-User Admin Usage Panel for maximiliansp03@gmail.com
+    const activeEmail = String(S.settings?.username || '').trim().toLowerCase();
+    if (activeEmail === 'maximiliansp03@gmail.com') {
+      renderAdminUsageSection($('#adminUsageMount', root));
+    }
   } catch (e) {
     root.innerHTML = `<div class="muted-note">Failed to load usage stats: ${esc(e.message)}</div>`;
+  }
+}
+
+async function renderAdminUsageSection(mount) {
+  if (!mount) return;
+  const st = S.adminUsageState || (S.adminUsageState = { days: 30, domain: 'grimm.durag.com', user: '', search: '' });
+  mount.innerHTML = `
+    <div class="admin-usage-box">
+      <div class="admin-usage-head">
+        <div>
+          <h3 style="margin:0;font-size:14.5px;display:flex;align-items:center;gap:7px">
+            <span>Admin Company Usage Analytics</span>
+            <span class="proj-mini-pill accent">maximiliansp03@gmail.com</span>
+          </h3>
+          <small class="muted-note">Live server-side telemetry from <code>max.fyreflysystems.de</code> across all users &amp; devices (CET/CEST).</small>
+        </div>
+        <div class="admin-usage-ctrls">
+          <select id="auDays">
+            <option value="1" ${st.days === 1 ? 'selected' : ''}>Last 24h</option>
+            <option value="7" ${st.days === 7 ? 'selected' : ''}>Last 7d</option>
+            <option value="30" ${st.days === 30 ? 'selected' : ''}>Last 30d</option>
+            <option value="0" ${st.days === 0 ? 'selected' : ''}>All Time</option>
+          </select>
+          <select id="auDomain">
+            <option value="grimm.durag.com" ${st.domain === 'grimm.durag.com' ? 'selected' : ''}>*@grimm.durag.com</option>
+            <option value="" ${st.domain === '' ? 'selected' : ''}>All Domains</option>
+          </select>
+          <button type="button" class="btn tiny" id="auRefreshBtn">Refresh</button>
+          <button type="button" class="btn tiny primary" id="auExportBtn">Export CSV</button>
+        </div>
+      </div>
+      <div id="auBody"><div class="muted-note">Loading live company analytics…</div></div>
+    </div>`;
+
+  $('#auDays', mount).onchange = (e) => { st.days = Number(e.target.value); st.user = ''; renderAdminUsageSection(mount); };
+  $('#auDomain', mount).onchange = (e) => { st.domain = e.target.value; st.user = ''; renderAdminUsageSection(mount); };
+  $('#auRefreshBtn', mount).onclick = () => renderAdminUsageSection(mount);
+  $('#auExportBtn', mount).onclick = async () => {
+    try {
+      const r = await CW.exportAdminUsageCsv({ days: st.days, domain: st.domain });
+      if (!r.canceled) toast(`Exported CSV → ${r.filePath}`);
+    } catch (e) { toast(`CSV export failed: ${e.message}`); }
+  };
+
+  const body = $('#auBody', mount);
+  try {
+    const data = await CW.getAdminUsage({ days: st.days, domain: st.domain, user: st.user });
+    const s = data.summary || {};
+    const maxHr = Math.max(1, ...(data.byHour || []).map((h) => h.requests || 0));
+    const hrBars = (data.byHour || []).map((h) => {
+      const pct = Math.max(h.requests ? 10 : 3, Math.round((h.requests / maxHr) * 100));
+      const isWork = h.hour >= 6 && h.hour < 18;
+      return `<div class="au-hr-col${isWork ? ' work' : ''}" title="${h.label} CET/CEST: ${h.requests} reqs · ${fmtTok(h.tokens)} tok · ${h.activeUsers} user(s)">
+        <div class="au-hr-bar" style="height:${pct}%"></div>
+        <span>${h.hour % 3 === 0 ? String(h.hour).padStart(2, '0') : ''}</span>
+      </div>`;
+    }).join('');
+
+    const q = (st.search || '').trim().toLowerCase();
+    const users = (data.byUser || []).filter((u) => !q || u.user.toLowerCase().includes(q) || (u.topModel || '').toLowerCase().includes(q));
+    const userRows = users.length ? users.map((u) => `
+      <tr class="au-user-row" data-au-user="${esc(u.user)}">
+        <td>
+          <b>${esc(u.user)}</b>
+          ${u.isGrimm ? '<span class="proj-mini-pill accent" style="margin-left:5px">grimm</span>' : ''}
+        </td>
+        <td class="num">${u.requests.toLocaleString()}</td>
+        <td class="num">${fmtTok(u.promptTokens)}</td>
+        <td class="num">${fmtTok(u.evalTokens)}</td>
+        <td class="num"><b>${fmtTok(u.totalTokens)}</b><div class="au-share-track"><div class="au-share-fill" style="width:${Math.min(100, u.sharePct)}%"></div></div></td>
+        <td class="num">${u.avgTps ? `${u.avgTps} t/s` : '—'}</td>
+        <td class="num">${u.activeDays}d</td>
+        <td style="font-family:var(--font-mono);font-size:11px">${esc(u.topModel)}</td>
+        <td style="font-size:11px;color:var(--muted)">${u.lastSeen ? new Date(u.lastSeen).toLocaleString() : '—'}</td>
+      </tr>`).join('') : '<tr><td colspan="9" class="muted-note">No requests recorded for this filter yet.</td></tr>';
+
+    const modelRows = (data.byModel || []).slice(0, 10).map((m) => `
+      <tr>
+        <td style="font-family:var(--font-mono);font-size:11.5px">${esc(m.model)}</td>
+        <td><span class="proj-mini-pill">${esc(m.provider)}</span></td>
+        <td class="num">${m.activeUsers}</td>
+        <td class="num">${m.requests.toLocaleString()}</td>
+        <td class="num"><b>${fmtTok(m.totalTokens)}</b></td>
+        <td class="num">${m.avgTps ? `${m.avgTps} t/s` : '—'}</td>
+      </tr>`).join('') || '<tr><td colspan="6" class="muted-note">No model usage yet.</td></tr>';
+
+    const recentRows = (data.recent || []).slice(0, 15).map((r) => `
+      <tr>
+        <td style="font-size:11px;color:var(--muted)">${new Date(r.ts).toLocaleTimeString()}</td>
+        <td><b>${esc(r.user)}</b></td>
+        <td style="font-family:var(--font-mono);font-size:11px">${esc(r.model)}</td>
+        <td class="num">${fmtTok(r.totalTokens)}</td>
+        <td class="num">${r.elapsedMs ? `${(r.elapsedMs / 1000).toFixed(1)}s` : '—'}</td>
+        <td class="num"><span class="proj-mini-pill${r.ok ? ' accent' : ''}">${r.ok ? 'OK' : `HTTP ${r.status}`}</span></td>
+      </tr>`).join('') || '<tr><td colspan="6" class="muted-note">No recent activity yet.</td></tr>';
+
+    const drillBanner = st.user
+      ? `<div class="au-drill-banner"><span>Filtering by user: <b>${esc(st.user)}</b></span><button type="button" class="btn tiny" id="auClearUserBtn">Show All Users</button></div>`
+      : '';
+
+    body.innerHTML = `
+      ${drillBanner}
+      <div class="usage-kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr));margin-top:10px">
+        <div class="usage-card"><span>Active Users</span><b>${s.activeUsersTotal || 0}</b><small>${s.activeUsers24h || 0} in 24h · ${s.grimmUsersTotal || 0} @grimm</small></div>
+        <div class="usage-card"><span>Total Tokens</span><b>${fmtTok(s.totalTokens || 0)}</b><small>${fmtTok(s.promptTokens || 0)} in · ${fmtTok(s.evalTokens || 0)} out</small></div>
+        <div class="usage-card"><span>Requests</span><b>${(s.requests || 0).toLocaleString()}</b><small>${s.errorRatePct || 0}% errors · ${s.avgTps || 0} t/s</small></div>
+        <div class="usage-card"><span>Peak Hour (CET)</span><b>${esc(s.peakHour || '—')}</b><small>${s.workHoursPct || 0}% in 06–18h</small></div>
+        <div class="usage-card"><span>Est. GPU Hrs/Day</span><b>${s.estActiveGpuHoursPerDay || 0}h</b><small>${s.estActiveGpuHoursTotal || 0}h total (10m idle)</small></div>
+      </div>
+
+      <div class="usage-sec" style="margin-top:12px">
+        <h3><span>24-Hour Workday Activity (Europe/Berlin)</span><span style="font-weight:400;font-size:11px;color:var(--muted)">Highlighted: 06:00–18:00 Work Hours</span></h3>
+        <div class="au-hr-chart">${hrBars}</div>
+      </div>
+
+      <div class="usage-sec">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap">
+          <h3 style="margin:0">Per-User Usage Leaderboard <span style="font-weight:400;font-size:11px;color:var(--muted)">(click any user to drill down)</span></h3>
+          <input type="search" id="auUserSearch" value="${esc(st.search || '')}" placeholder="Filter by email or model…" style="padding:4px 8px;border-radius:7px;border:1px solid var(--border-strong);background:var(--bg);font-size:11.5px;width:200px" />
+        </div>
+        <div style="overflow-x:auto">
+          <table class="usage-table">
+            <thead><tr><th>User</th><th class="num">Reqs</th><th class="num">Prompt</th><th class="num">Output</th><th class="num">Total</th><th class="num">Speed</th><th class="num">Days</th><th>Top Model</th><th>Last Active</th></tr></thead>
+            <tbody>${userRows}</tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="usage-sec">
+        <h3>By Model &amp; Provider</h3>
+        <table class="usage-table">
+          <thead><tr><th>Model</th><th>Provider</th><th class="num">Users</th><th class="num">Reqs</th><th class="num">Total Tokens</th><th class="num">Avg Speed</th></tr></thead>
+          <tbody>${modelRows}</tbody>
+        </table>
+      </div>
+
+      <div class="usage-sec" style="margin-bottom:0">
+        <h3>Live Recent Requests</h3>
+        <table class="usage-table">
+          <thead><tr><th>Time</th><th>User</th><th>Model</th><th class="num">Tokens</th><th class="num">Latency</th><th class="num">Status</th></tr></thead>
+          <tbody>${recentRows}</tbody>
+        </table>
+      </div>`;
+
+    $('#auClearUserBtn', body)?.addEventListener('click', () => { st.user = ''; renderAdminUsageSection(mount); });
+    $('#auUserSearch', body)?.addEventListener('input', (e) => { st.search = e.target.value; renderAdminUsageSection(mount); });
+    $$('[data-au-user]', body).forEach((tr) => {
+      tr.onclick = () => { st.user = tr.dataset.auUser; renderAdminUsageSection(mount); };
+    });
+  } catch (e) {
+    body.innerHTML = `<div class="muted-note">Could not load company analytics: ${esc(e.message)}</div>`;
   }
 }
 
@@ -6647,7 +6829,7 @@ projZoneDrop.addEventListener('drop', async (e) => {
 boot().catch((e) => toast(`Startup error: ${e.message}`, 5000));
 
 /* ============================================================================
- * Integrated Live Browser Pane + AI Browser Tools Bridge (v2.6.0)
+ * Integrated Live Browser Pane + AI Browser Tools Bridge (v2.7.5)
  * ============================================================================ */
 (() => {
   const wv = document.getElementById('browserWebview');
