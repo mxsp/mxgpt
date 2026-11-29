@@ -892,7 +892,7 @@ async function boot() {
   S.projects = projData?.projects || [];
   S.activeProject = projData?.activeProject || null;
 
-  $('#appVersionBadge').textContent = `v${info.version || '2.7.5'}`;
+  $('#appVersionBadge').textContent = `v${info.version || '2.8.0'}`;
   applyThemeUI(S.settings.theme || 'light');
   setMode(S.settings.defaultMode || 'copilot');
   setThink(S.settings.think || 'low');
@@ -5106,6 +5106,7 @@ function setSettingsTab(tab) {
   $$('.stab-pane').forEach((p) => p.classList.toggle('active', p.dataset.spane === tab));
   if (tab === 'providers') loadSavedProviders();
   if (tab === 'usage') renderUsagePanel();
+  if (tab === 'vault') renderVaultPanel();
 }
 
 function openSettings(initialTab = 'models') {
@@ -5113,12 +5114,11 @@ function openSettings(initialTab = 'models') {
   const s = S.settings || {};
   S.selectedPreset = s.providerPreset || s.endpointType || 'mxgpt';
   // Tab 1: Models & Agent Role Routing
-  $('#setFastModel').value = s.fastModel || 'lfm3:latest';
-  $('#setSmartModel').value = s.smartModel || 'inkling-2-mini:latest';
-  $('#setCopilotBModel').value = s.copilotBModel || 'nemotron-3.5-lightning';
-  $('#setAgentModel').value = s.agentModel || s.fastModel || 'lfm3:latest';
-  $('#setGraphMapperModel').value = s.graphMapperModel || s.fastModel || 'lfm3:latest';
-  $('#setDefaultMode').value = s.defaultMode || 'copilot';
+  $('#setFastModel').value = s.fastModel || 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning';
+  $('#setSmartModel').value = s.smartModel || 'prov:nebius-eu-west2/thinkingmachines/Inkling-2-Small';
+  $('#setAgentModel').value = s.agentModel || s.fastModel || 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning';
+  $('#setGraphMapperModel').value = s.graphMapperModel || s.fastModel || 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning';
+  $('#setDefaultMode').value = ['auto', 'fast', 'smart', 'pacific'].includes(s.defaultMode) ? s.defaultMode : 'auto';
   $('#setDefaultThink').value = s.think || 'low';
   $('#setCustomInstr').value = s.customInstructions || '';
   $('#overboostPwInput').value = '';
@@ -5197,7 +5197,6 @@ function collectSettingsForm() {
     apiKey: key ? key : '__KEEP__',
     fastModel,
     smartModel: $('#setSmartModel').value.trim() || 'inkling-2-mini:latest',
-    copilotBModel: $('#setCopilotBModel').value.trim() || 'nemotron-3.5-lightning',
     agentModel: $('#setAgentModel').value.trim() || fastModel,
     graphMapperModel: $('#setGraphMapperModel').value.trim() || fastModel,
     defaultMode: $('#setDefaultMode').value || 'copilot',
@@ -5819,9 +5818,8 @@ $('#overboostLockBtn').onclick = async () => {
     if (Array.isArray(r.models)) S.availableModels = r.models;
     $('#setFastModel').value = S.settings.fastModel || 'lfm3:latest';
     $('#setSmartModel').value = S.settings.smartModel || 'inkling-2-mini:latest';
-    $('#setCopilotBModel').value = S.settings.copilotBModel || 'nemotron-3.5-lightning';
-    $('#setAgentModel').value = S.settings.agentModel || 'lfm3:latest';
-    $('#setGraphMapperModel').value = S.settings.graphMapperModel || 'lfm3:latest';
+    $('#setAgentModel').value = S.settings.agentModel || 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning';
+    $('#setGraphMapperModel').value = S.settings.graphMapperModel || 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning';
     renderOverboostUI();
     renderAvailableModelsDropdown();
     renderFetchedModels(S.availableModels);
@@ -6136,7 +6134,6 @@ const bindModelFocus = (sel, target) => {
 };
 bindModelFocus('#setFastModel', 'fast');
 bindModelFocus('#setSmartModel', 'smart');
-bindModelFocus('#setCopilotBModel', 'copilot_b');
 bindModelFocus('#setAgentModel', 'agent');
 bindModelFocus('#setGraphMapperModel', 'graph');
 
@@ -6829,7 +6826,7 @@ projZoneDrop.addEventListener('drop', async (e) => {
 boot().catch((e) => toast(`Startup error: ${e.message}`, 5000));
 
 /* ============================================================================
- * Integrated Live Browser Pane + AI Browser Tools Bridge (v2.7.5)
+ * Integrated Live Browser Pane + AI Browser Tools Bridge (v2.8.0)
  * ============================================================================ */
 (() => {
   const wv = document.getElementById('browserWebview');
@@ -7140,3 +7137,344 @@ boot().catch((e) => toast(`Startup error: ${e.message}`, 5000));
     });
   }
 })();
+
+
+// ============ End-to-End Encrypted Company Context Vault (SQL + Graph) ============
+function buildVaultGraphSvg(nodes = [], edges = []) {
+  const W = 680;
+  const H = 280;
+  if (!nodes.length) {
+    return `<svg class="vault-graph-svg" viewBox="0 0 ${W} ${H}"><text x="50%" y="50%" text-anchor="middle" fill="var(--muted)" font-size="12">No graph nodes yet — upload a PDF or save a persistent memory to populate the SQL Knowledge Graph.</text></svg>`;
+  }
+  const typeColors = { domain: '#c96442', document: '#2563eb', memory: '#16a34a', topic: '#7c3aed', entity: '#d97706' };
+  const byType = { domain: [], document: [], memory: [], topic: [], entity: [] };
+  for (const n of nodes.slice(0, 60)) {
+    const k = byType[n.node_type] ? n.node_type : 'entity';
+    byType[k].push(n);
+  }
+  const pos = new Map();
+  const cx = W / 2;
+  const cy = H / 2;
+  const placeRing = (arr, rx, ry, startAngle = 0) => {
+    arr.forEach((n, i) => {
+      const a = startAngle + (2 * Math.PI * i) / Math.max(1, arr.length);
+      pos.set(n.id, { x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a), node: n });
+    });
+  };
+  placeRing(byType.domain, byType.domain.length > 1 ? 58 : 0, byType.domain.length > 1 ? 26 : 0, 0);
+  placeRing([...byType.document, ...byType.memory], 175, 82, 0.3);
+  placeRing([...byType.topic, ...byType.entity], 275, 118, 0.7);
+
+  let edgeSvg = '';
+  for (const e of edges.slice(0, 140)) {
+    const s = pos.get(e.source_id);
+    const t = pos.get(e.target_id);
+    if (!s || !t) continue;
+    edgeSvg += `<line x1="${s.x.toFixed(1)}" y1="${s.y.toFixed(1)}" x2="${t.x.toFixed(1)}" y2="${t.y.toFixed(1)}" stroke="var(--border-strong)" stroke-width="1.3" stroke-opacity="0.75"/>`;
+  }
+  let nodeSvg = '';
+  for (const { x, y, node } of pos.values()) {
+    const col = typeColors[node.node_type] || '#64748b';
+    const r = node.node_type === 'domain' ? 11 : (node.node_type === 'topic' ? 6.5 : 8.5);
+    const lbl = String(node.label || node.id).slice(0, 22);
+    nodeSvg += `<g>
+      <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="${col}" stroke="var(--bg-elev)" stroke-width="2"><title>${esc(node.node_type + ': ' + node.label)}</title></circle>
+      <text x="${x.toFixed(1)}" y="${(y + r + 11).toFixed(1)}" text-anchor="middle" fill="var(--text-2)" font-size="9.5" font-weight="600">${esc(lbl)}</text>
+    </g>`;
+  }
+  return `<svg class="vault-graph-svg" viewBox="0 0 ${W} ${H}">${edgeSvg}${nodeSvg}</svg>`;
+}
+
+async function renderVaultPanel() {
+  const root = $('#vaultPanelRoot');
+  if (!root) return;
+  const st = S.vaultUi || (S.vaultUi = { subtab: 'memories', domain: '', docPreview: null });
+  root.innerHTML = '<div class="muted-note">Connecting to Encrypted Context Vault…</div>';
+
+  try {
+    const cfg = await CW.vaultGetConfig();
+    if (!st.domain) st.domain = cfg.defaultDomain || 'grimm.durag.com';
+
+    let ov = null;
+    let connErr = '';
+    try {
+      ov = await CW.vaultOverview(st.domain);
+    } catch (e) {
+      connErr = e.message;
+    }
+
+    const ks = ov?.keyStatus || (cfg.hasKey ? 'configured' : 'unset');
+    const keyPillText = ks === 'verified' ? '🔒 E2EE Verified (AES-256-GCM)' : ks === 'mismatch' ? '⚠ Vault Key Mismatch' : '🔓 Set Vault Key to Enable E2EE';
+    const stats = ov?.stats || { domains: 0, documents: 0, memories: 0, graphNodes: 0, graphEdges: 0 };
+    const domainsList = ov?.domains || [];
+
+    root.innerHTML = `
+      <div class="vault-wrap">
+        <div class="vault-hero">
+          <div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <b style="font-size:14.5px">Company Context Vault (SQL + Graph)</b>
+              <span class="proj-mini-pill accent">${esc(keyPillText)}</span>
+            </div>
+            <small class="muted-note">SQLite WAL + Knowledge Graph on <code>${esc(cfg.baseUrl)}</code> · End-to-End Encrypted locally before upload.</small>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button type="button" class="btn tiny" id="vRefreshBtn">Refresh</button>
+          </div>
+        </div>
+
+        <div class="vault-cfg-card">
+          <div class="field-row">
+            <label class="field">
+              <span>Vault Endpoint (Local / LAN IP / Internet)</span>
+              <select id="vModeSel">
+                <option value="internet" ${cfg.mode === 'internet' ? 'selected' : ''}>Internet — https://max.fyreflysystems.de</option>
+                <option value="lan" ${cfg.mode === 'lan' ? 'selected' : ''}>LAN IP — http://192.168.1.100:8088 (LAN direct)</option>
+                <option value="local" ${cfg.mode === 'local' ? 'selected' : ''}>Local — http://127.0.0.1:8088</option>
+                <option value="custom" ${cfg.mode === 'custom' ? 'selected' : ''}>Custom IP / Domain…</option>
+              </select>
+            </label>
+            <label class="field" id="vCustomWrap" ${cfg.mode === 'custom' ? '' : 'hidden'}>
+              <span>Custom Endpoint URL</span>
+              <input type="url" id="vCustomUrl" value="${esc(cfg.customUrl || '')}" placeholder="http://192.168.1.100:8088 or https://vault.company.de" />
+            </label>
+            <label class="field">
+              <span>Active Company Domain</span>
+              <input type="text" id="vDomainIn" value="${esc(st.domain)}" placeholder="grimm.durag.com" />
+            </label>
+          </div>
+          <div class="field-row">
+            <label class="field" style="flex:1.4">
+              <span>E2EE Vault Key <small style="font-weight:400;color:var(--muted)">(never sent to server · share securely across your devices)</small></span>
+              <input type="password" id="vKeyIn" placeholder="${cfg.hasKey ? '•••••••• (saved — enter new key to change)' : 'Enter passphrase or click Generate Key'}" />
+            </label>
+            <div style="display:flex;gap:6px;align-items:flex-end;flex-wrap:wrap">
+              <button type="button" class="btn tiny" id="vGenKeyBtn">Generate Key</button>
+              <button type="button" class="btn tiny primary" id="vSaveCfgBtn">Save &amp; Connect</button>
+            </div>
+          </div>
+          <label style="display:flex;align-items:center;gap:7px;font-size:12px;color:var(--text-2);cursor:pointer">
+            <input type="checkbox" id="vInjectChk" ${cfg.injectContext ? 'checked' : ''} />
+            <span>Automatically inject decrypted Persistent Memories &amp; Vault PDF index into Copilot context</span>
+          </label>
+          ${connErr ? `<div class="muted-note" style="color:var(--red,#b91c1c)">Connection error: ${esc(connErr)}</div>` : ''}
+        </div>
+
+        <div class="usage-kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr))">
+          <div class="usage-card"><span>Domains</span><b>${stats.domains}</b><small>SQL table</small></div>
+          <div class="usage-card"><span>PDFs &amp; Docs</span><b>${stats.documents}</b><small>AES-256-GCM</small></div>
+          <div class="usage-card"><span>Memories</span><b>${stats.memories}</b><small>Persistent E2EE</small></div>
+          <div class="usage-card"><span>Graph Nodes</span><b>${stats.graphNodes}</b><small>${stats.graphEdges} edges</small></div>
+        </div>
+
+        <div class="vault-subtabs" id="vSubTabs">
+          <button type="button" data-vtab="memories" class="${st.subtab === 'memories' ? 'on' : ''}">Persistent Memory</button>
+          <button type="button" data-vtab="docs" class="${st.subtab === 'docs' ? 'on' : ''}">PDFs &amp; Documents</button>
+          <button type="button" data-vtab="domains" class="${st.subtab === 'domains' ? 'on' : ''}">Domains</button>
+          <button type="button" data-vtab="graph" class="${st.subtab === 'graph' ? 'on' : ''}">SQL Knowledge Graph</button>
+        </div>
+
+        <div id="vSubBody"><div class="muted-note">Loading…</div></div>
+      </div>`;
+
+    $('#vRefreshBtn', root).onclick = () => renderVaultPanel();
+    $('#vModeSel', root).onchange = (e) => {
+      $('#vCustomWrap', root).hidden = e.target.value !== 'custom';
+    };
+    $('#vGenKeyBtn', root).onclick = async () => {
+      const r = await CW.vaultGenerateKey();
+      const inp = $('#vKeyIn', root);
+      inp.type = 'text';
+      inp.value = r.key;
+      navigator.clipboard?.writeText(r.key);
+      toast('Generated 256-bit E2EE Vault Key (copied to clipboard — click Save & Connect!)');
+    };
+    $('#vSaveCfgBtn', root).onclick = async () => {
+      try {
+        const keyVal = $('#vKeyIn', root).value.trim();
+        st.domain = $('#vDomainIn', root).value.trim() || 'grimm.durag.com';
+        await CW.vaultSaveConfig({
+          mode: $('#vModeSel', root).value,
+          customUrl: $('#vCustomUrl', root).value.trim(),
+          defaultDomain: st.domain,
+          vaultKey: keyVal || '__KEEP__',
+          injectContext: $('#vInjectChk', root).checked,
+        });
+        toast('Vault settings saved & encrypted key verified');
+        renderVaultPanel();
+      } catch (e) { toast(e.message, 4000); }
+    };
+    $$('#vSubTabs button', root).forEach((b) => {
+      b.onclick = () => { st.subtab = b.dataset.vtab; renderVaultPanel(); };
+    });
+
+    if (connErr) {
+      $('#vSubBody', root).innerHTML = '<div class="muted-note">Sign in and connect to the Vault endpoint above to view encrypted records.</div>';
+      return;
+    }
+
+    const sub = $('#vSubBody', root);
+
+    if (st.subtab === 'memories') {
+      const mRes = await CW.vaultListMemories({ domain: st.domain });
+      const mems = mRes.memories || [];
+      sub.innerHTML = `
+        <div class="vault-cfg-card" style="margin-bottom:10px">
+          <div class="field-row">
+            <label class="field"><span>Title</span><input id="vmTitle" placeholder="e.g. GRIMM Service SLA & Escalation Policy" /></label>
+            <label class="field" style="flex:0.55"><span>Scope</span>
+              <select id="vmScope"><option value="company">Company</option><option value="personal">Personal</option></select>
+            </label>
+            <label class="field" style="flex:0.65"><span>Category</span>
+              <select id="vmCat"><option value="fact">Fact</option><option value="policy">Policy</option><option value="decision">Decision</option><option value="customer">Customer</option><option value="procedure">Procedure</option><option value="technical">Technical</option></select>
+            </label>
+          </div>
+          <label class="field"><span>Encrypted Memory Content</span><textarea id="vmContent" rows="2" placeholder="Encrypted locally with AES-256-GCM before syncing…"></textarea></label>
+          <div class="field-row">
+            <label class="field"><span>Tags (comma-separated — auto-linked in Graph)</span><input id="vmTags" placeholder="sales, sla, durag, pricing" /></label>
+            <button type="button" class="btn tiny primary" id="vmSaveBtn">+ Encrypt &amp; Save Memory</button>
+          </div>
+        </div>
+        <div class="vault-list">
+          ${mems.length ? mems.map((m) => `
+            <div class="vault-item">
+              <div class="vault-item-top">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <b>${esc(m.title)}</b>
+                  <span class="proj-mini-pill accent">${esc(m.scope)} · ${esc(m.category)}</span>
+                  ${(m.tags || []).map((t) => `<span class="proj-mini-pill">#${esc(t)}</span>`).join('')}
+                </div>
+                <button type="button" class="btn tiny danger" data-del-mem="${esc(m.id)}">Delete</button>
+              </div>
+              <div class="vault-item-body">${esc(m.content)}</div>
+              <small class="muted-note">${esc(m.author)} · ${new Date(m.updated_at).toLocaleString()} · ${m.decrypted ? '🔒 Decrypted locally' : '⚠ Locked'}</small>
+            </div>`).join('') : '<div class="muted-note">No persistent memories saved for this domain yet.</div>'}
+        </div>`;
+      $('#vmSaveBtn', sub).onclick = async () => {
+        try {
+          const title = $('#vmTitle', sub).value.trim();
+          const content = $('#vmContent', sub).value.trim();
+          if (!title || !content) return toast('Enter a title and content');
+          await CW.vaultSaveMemory({
+            domain: st.domain,
+            scope: $('#vmScope', sub).value,
+            category: $('#vmCat', sub).value,
+            title,
+            content,
+            tags: $('#vmTags', sub).value,
+          });
+          toast('Encrypted persistent memory saved & linked to Graph!');
+          renderVaultPanel();
+        } catch (e) { toast(e.message, 4000); }
+      };
+      $$('[data-del-mem]', sub).forEach((b) => {
+        b.onclick = async () => { await CW.vaultDeleteMemory(b.dataset.delMem); toast('Memory deleted'); renderVaultPanel(); };
+      });
+    } else if (st.subtab === 'docs') {
+      const dRes = await CW.vaultListDocs(st.domain);
+      const docs = dRes.documents || [];
+      sub.innerHTML = `
+        <div class="vault-cfg-card" style="margin-bottom:10px">
+          <div class="field-row">
+            <label class="field"><span>Tags for uploaded PDF / Doc (comma-separated)</span><input id="vdTags" placeholder="manual, datasheet, contract, iso" /></label>
+            <button type="button" class="btn tiny primary" id="vdUploadBtn">🔒 Encrypt &amp; Upload PDF / Doc…</button>
+          </div>
+        </div>
+        ${st.docPreview ? `<div style="margin-bottom:10px"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px"><b>Decrypted Preview: ${esc(st.docPreview.title)}</b><button type="button" class="btn tiny" id="vdClosePrev">Close</button></div><pre class="vault-doc-preview">${esc(st.docPreview.text.slice(0, 12000))}</pre></div>` : ''}
+        <div class="vault-list">
+          ${docs.length ? docs.map((d) => `
+            <div class="vault-item">
+              <div class="vault-item-top">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <b>${esc(d.title)}</b>
+                  <span class="proj-mini-pill">${esc(d.filename || d.mime_type)}</span>
+                  <span class="proj-mini-pill">${Math.max(1, Math.round((d.size_bytes || 0) / 1024))} KB</span>
+                  ${(d.tags || []).map((t) => `<span class="proj-mini-pill accent">#${esc(t)}</span>`).join('')}
+                </div>
+                <div style="display:flex;gap:5px">
+                  <button type="button" class="btn tiny" data-read-doc="${esc(d.id)}">Decrypt &amp; Read</button>
+                  <button type="button" class="btn tiny danger" data-del-doc="${esc(d.id)}">Delete</button>
+                </div>
+              </div>
+              <small class="muted-note">Uploaded by ${esc(d.uploaded_by)} · ${new Date(d.created_at).toLocaleString()} · sha256: <code>${esc((d.sha256 || '').slice(0, 12))}</code></small>
+            </div>`).join('') : '<div class="muted-note">No encrypted PDFs or documents uploaded for this domain yet.</div>'}
+        </div>`;
+      $('#vdUploadBtn', sub).onclick = async () => {
+        try {
+          const r = await CW.vaultUploadDocDialog({ domain: st.domain, tags: $('#vdTags', sub).value });
+          if (!r.canceled && r.uploaded?.length) {
+            toast(`Encrypted & uploaded ${r.uploaded.length} document(s) to SQL + Graph Vault!`);
+            renderVaultPanel();
+          }
+        } catch (e) { toast(e.message, 4000); }
+      };
+      $('#vdClosePrev', sub)?.addEventListener('click', () => { st.docPreview = null; renderVaultPanel(); });
+      $$('[data-read-doc]', sub).forEach((b) => {
+        b.onclick = async () => {
+          try {
+            const r = await CW.vaultReadDoc(b.dataset.readDoc);
+            st.docPreview = { title: r.document?.title || 'Document', text: r.text || '(empty)' };
+            renderVaultPanel();
+          } catch (e) { toast(e.message, 4000); }
+        };
+      });
+      $$('[data-del-doc]', sub).forEach((b) => {
+        b.onclick = async () => { await CW.vaultDeleteDoc(b.dataset.delDoc); toast('Document deleted'); renderVaultPanel(); };
+      });
+    } else if (st.subtab === 'domains') {
+      sub.innerHTML = `
+        ${ov?.isAdmin ? `
+        <div class="vault-cfg-card" style="margin-bottom:10px">
+          <div class="field-row">
+            <label class="field"><span>Domain</span><input id="vDomNew" placeholder="company.de" /></label>
+            <label class="field"><span>Company Name</span><input id="vDomComp" placeholder="Company GmbH" /></label>
+            <label class="field"><span>Description</span><input id="vDomDesc" placeholder="Sales, Service & Manuals" /></label>
+            <button type="button" class="btn tiny primary" id="vDomSaveBtn">+ Save Domain</button>
+          </div>
+        </div>` : ''}
+        <div class="vault-list">
+          ${domainsList.map((d) => `
+            <div class="vault-item">
+              <div class="vault-item-top">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <b>${esc(d.domain)}</b>
+                  <span class="proj-mini-pill accent">${esc(d.company_name || 'Company')}</span>
+                  <span class="proj-mini-pill">${d.doc_count || 0} docs · ${d.memory_count || 0} memories · ${d.node_count || 0} nodes</span>
+                </div>
+                <div style="display:flex;gap:5px">
+                  <button type="button" class="btn tiny" data-use-dom="${esc(d.domain)}">Select</button>
+                  ${ov?.isAdmin ? `<button type="button" class="btn tiny danger" data-del-dom="${esc(d.domain)}">Delete</button>` : ''}
+                </div>
+              </div>
+              <div class="vault-item-body">${esc(d.description || '')}</div>
+            </div>`).join('')}
+        </div>`;
+      $('#vDomSaveBtn', sub)?.addEventListener('click', async () => {
+        try {
+          await CW.vaultSaveDomain({ domain: $('#vDomNew', sub).value, companyName: $('#vDomComp', sub).value, description: $('#vDomDesc', sub).value });
+          toast('Domain saved in SQL + Graph Vault');
+          renderVaultPanel();
+        } catch (e) { toast(e.message, 4000); }
+      });
+      $$('[data-use-dom]', sub).forEach((b) => {
+        b.onclick = () => { st.domain = b.dataset.useDom; renderVaultPanel(); };
+      });
+      $$('[data-del-dom]', sub).forEach((b) => {
+        b.onclick = async () => { if (!confirm(`Delete domain ${b.dataset.delDom}?`)) return; await CW.vaultDeleteDomain(b.dataset.delDom); renderVaultPanel(); };
+      });
+    } else if (st.subtab === 'graph') {
+      const gRes = await CW.vaultGraph(st.domain);
+      sub.innerHTML = `
+        <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--muted);margin-bottom:6px">
+          <span><b style="color:#c96442">●</b> Domain</span>
+          <span><b style="color:#2563eb">●</b> PDF / Document</span>
+          <span><b style="color:#16a34a">●</b> Persistent Memory</span>
+          <span><b style="color:#7c3aed">●</b> Topic / Tag</span>
+          <span style="margin-left:auto">${(gRes.nodes || []).length} nodes · ${(gRes.edges || []).length} edges</span>
+        </div>
+        ${buildVaultGraphSvg(gRes.nodes || [], gRes.edges || [])}`;
+    }
+  } catch (e) {
+    root.innerHTML = `<div class="muted-note">Vault error: ${esc(e.message)}</div>`;
+  }
+}

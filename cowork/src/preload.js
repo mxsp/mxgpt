@@ -101,6 +101,22 @@ contextBridge.exposeInMainWorld('cowork', {
   gitRevert: (hash) => ipcRenderer.invoke('git:revert', hash),
   gitCreateBranch: (opts) => ipcRenderer.invoke('git:branch', opts || {}),
   gitMergeBranch: (branchName) => ipcRenderer.invoke('git:merge', branchName),
+
+  // End-to-End Encrypted Company Context SQL + Graph Vault
+  vaultGetConfig: () => ipcRenderer.invoke('vault:getConfig'),
+  vaultSaveConfig: (patch) => ipcRenderer.invoke('vault:saveConfig', patch || {}),
+  vaultGenerateKey: () => ipcRenderer.invoke('vault:generateKey'),
+  vaultOverview: (domain) => ipcRenderer.invoke('vault:overview', domain || ''),
+  vaultSaveDomain: (payload) => ipcRenderer.invoke('vault:saveDomain', payload || {}),
+  vaultDeleteDomain: (domain) => ipcRenderer.invoke('vault:deleteDomain', domain),
+  vaultListDocs: (domain) => ipcRenderer.invoke('vault:listDocs', domain || ''),
+  vaultUploadDocDialog: (opts) => ipcRenderer.invoke('vault:uploadDocDialog', opts || {}),
+  vaultReadDoc: (id) => ipcRenderer.invoke('vault:readDoc', id),
+  vaultDeleteDoc: (id) => ipcRenderer.invoke('vault:deleteDoc', id),
+  vaultListMemories: (opts) => ipcRenderer.invoke('vault:listMemories', opts || {}),
+  vaultSaveMemory: (payload) => ipcRenderer.invoke('vault:saveMemory', payload || {}),
+  vaultDeleteMemory: (id) => ipcRenderer.invoke('vault:deleteMemory', id),
+  vaultGraph: (domain) => ipcRenderer.invoke('vault:graph', domain || ''),
   pinDroppedFiles: (files) => {
     const paths = [];
     for (const f of files || []) {

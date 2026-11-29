@@ -1445,6 +1445,24 @@ async function fetchMyServerUsage({ days = 30 } = {}) {
   return data;
 }
 
+async function routeAutoMode({ prompt = '', hasAttachments = false, signal } = {}) {
+  const cfg = storage.getSettings();
+  if (cfg.endpointType !== 'mxgpt') return null;
+  try {
+    const res = await mxgptFetch(cfg, '/api/router/decide', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: String(prompt || '').slice(0, 2000), hasAttachments: Boolean(hasAttachments) }),
+      signal: signal || AbortSignal.timeout(4500),
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    return data && (data.route === 'fast' || data.route === 'smart') ? data : null;
+  } catch {
+    return null;
+  }
+}
+
 module.exports = {
   PROVIDER_PRESETS,
   MAX_CONTEXT_TOKENS,
@@ -1455,4 +1473,5 @@ module.exports = {
   fetchAdminUsage,
   fetchAdminUsageCsv,
   fetchMyServerUsage,
+  routeAutoMode,
 };

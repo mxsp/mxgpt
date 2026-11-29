@@ -29,6 +29,7 @@ const containerRunner = require('./container-runner');
 const knowledgeGraph = require('./knowledge-graph');
 const localTools = require('./local-tools');
 const gitTree = require('./git-tree');
+const contextVault = require('./context-vault');
 const diffEngine = require('./diff-engine');
 const officeExport = require('./office-export');
 const docIndex = require('./doc-index');
@@ -90,10 +91,10 @@ function buildAppMenu() {
     {
       label: 'Mode',
       submenu: [
-        { label: 'Fast (LFM3 1.7B)', accelerator: 'CmdOrCtrl+1', click: () => sendMenuAction('set-mode', 'fast') },
-        { label: 'Smart (Inkling 26B)', accelerator: 'CmdOrCtrl+2', click: () => sendMenuAction('set-mode', 'smart') },
-        { label: 'Copilot (Smart + Fast Workers)', accelerator: 'CmdOrCtrl+3', click: () => sendMenuAction('set-mode', 'copilot') },
-        { label: 'Copilot (B) — nemotron-3.5-lightning', accelerator: 'CmdOrCtrl+4', click: () => sendMenuAction('set-mode', 'copilot_b') },
+        { label: 'Auto (System One Router)', accelerator: 'CmdOrCtrl+1', click: () => sendMenuAction('set-mode', 'auto') },
+        { label: 'Fast Orchestrator (Lightning)', accelerator: 'CmdOrCtrl+2', click: () => sendMenuAction('set-mode', 'fast') },
+        { label: 'Smart Orchestrator (Inkling)', accelerator: 'CmdOrCtrl+3', click: () => sendMenuAction('set-mode', 'smart') },
+        { label: 'Pacific Council', accelerator: 'CmdOrCtrl+4', click: () => sendMenuAction('set-mode', 'pacific') },
         { type: 'separator' },
         { label: 'Toggle Studio Drawer', accelerator: 'CmdOrCtrl+B', click: () => sendMenuAction('toggle-drawer') },
         { label: 'Toggle Light / Dark Theme', accelerator: 'CmdOrCtrl+Shift+T', click: () => sendMenuAction('toggle-theme') },
@@ -260,9 +261,8 @@ function registerIpc() {
     const patch = { overboostEnabled: false };
     if (/^opencode-go\//i.test(cur.fastModel || '')) patch.fastModel = 'lfm3:latest';
     if (/^opencode-go\//i.test(cur.smartModel || '')) patch.smartModel = 'inkling-2-mini:latest';
-    if (/^opencode-go\//i.test(cur.copilotBModel || '')) patch.copilotBModel = 'nemotron-3.5-lightning';
-    if (/^opencode-go\//i.test(cur.agentModel || '')) patch.agentModel = 'lfm3:latest';
-    if (/^opencode-go\//i.test(cur.graphMapperModel || '')) patch.graphMapperModel = 'lfm3:latest';
+    if (/^opencode-go\//i.test(cur.agentModel || '')) patch.agentModel = 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning';
+    if (/^opencode-go\//i.test(cur.graphMapperModel || '')) patch.graphMapperModel = 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning';
     storage.saveSettings(patch);
     let models = [];
     try {
@@ -999,6 +999,45 @@ function registerIpc() {
     const ctx = getActiveGitContext();
     return gitTree.mergeBranch(ctx.workspace, branchName);
   });
+
+  // ---- End-to-End Encrypted Company Context SQL + Graph Vault
+  ipcMain.handle('vault:getConfig', () => {
+    const c = contextVault.getVaultConfig();
+    return { ...c, _rawKey: undefined };
+  });
+  ipcMain.handle('vault:saveConfig', (_, patch) => contextVault.saveVaultConfig(patch || {}));
+  ipcMain.handle('vault:generateKey', () => ({ key: contextVault.generateVaultKey() }));
+  ipcMain.handle('vault:overview', (_, domain) => contextVault.getOverview(domain || ''));
+  ipcMain.handle('vault:saveDomain', (_, payload) => contextVault.saveDomain(payload || {}));
+  ipcMain.handle('vault:deleteDomain', (_, domain) => contextVault.deleteDomain(domain));
+  ipcMain.handle('vault:listDocs', (_, domain) => contextVault.listDocuments(domain || ''));
+  ipcMain.handle('vault:uploadDocDialog', async (_, opts) => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select PDF or Company Document to Encrypt & Upload',
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        { name: 'Company Documents', extensions: ['pdf', 'docx', 'xlsx', 'pptx', 'md', 'txt', 'csv', 'json'] },
+        { name: 'All Files', extensions: ['*'] },
+      ],
+    });
+    if (res.canceled || !res.filePaths?.length) return { canceled: true, uploaded: [] };
+    const uploaded = [];
+    for (const fp of res.filePaths) {
+      const r = await contextVault.uploadDocumentFile({
+        filePath: fp,
+        domain: opts?.domain || '',
+        tags: opts?.tags || [],
+      });
+      uploaded.push(r.document);
+    }
+    return { canceled: false, uploaded };
+  });
+  ipcMain.handle('vault:readDoc', (_, id) => contextVault.readDecryptedDocument(id));
+  ipcMain.handle('vault:deleteDoc', (_, id) => contextVault.deleteDocument(id));
+  ipcMain.handle('vault:listMemories', (_, opts) => contextVault.listMemories(opts || {}));
+  ipcMain.handle('vault:saveMemory', (_, payload) => contextVault.saveMemory(payload || {}));
+  ipcMain.handle('vault:deleteMemory', (_, id) => contextVault.deleteMemory(id));
+  ipcMain.handle('vault:graph', (_, domain) => contextVault.getGraph(domain || ''));
   ipcMain.handle('files:pinDropped', (_, absPaths) => {
     const root = localFiles.getWorkspace();
     const pinned = [];

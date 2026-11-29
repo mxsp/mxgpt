@@ -25,6 +25,7 @@ const officeExport = require('./office-export');
 const pacific = require('./pacific');
 const mcpClient = require('./mcp-client');
 const skillsEngine = require('./skills-engine');
+const contextVault = require('./context-vault');
 const piAgent = require('./pi-agent');
 
 const ROLE_META = {
@@ -2234,10 +2235,10 @@ async function runCoworkTurn({
   const artifactHint = `When creating interactive dashboards, web apps, charts, diagrams, or visual UI mockups, output a complete self-contained fenced \`\`\`html, \`\`\`svg, \`\`\`jsx, or \`\`\`mermaid code block so mx-Cowork opens it automatically in the live Artifact Preview Canvas.`;
   const globalCustomInstr = cfg.customInstructions ? `User Custom Instructions:\n${cfg.customInstructions}` : '';
   const supportsNativeTools = (m) => cfg.endpointType === 'openai' || /^(?:opencode-go\/|prov:)/i.test(String(m || ''));
-  let workerModel = guardModel(cfg.agentModel || cfg.fastModel, 'lfm3:latest');
+  let workerModel = guardModel(cfg.agentModel || cfg.fastModel, 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning');
   // On remote OpenAI/OpenCode Go endpoints, never send local Ollama tags like "lfm3:latest" for workers
   if (cfg.endpointType === 'openai' && /:latest$/i.test(workerModel)) {
-    const fallbackRemote = (mode === 'copilot_b' ? cfg.copilotBModel : cfg.smartModel) || cfg.fastModel;
+    const fallbackRemote = cfg.fastModel || cfg.smartModel;
     if (fallbackRemote && !/:latest$/i.test(fallbackRemote)) workerModel = fallbackRemote;
   }
 
@@ -2248,7 +2249,9 @@ async function runCoworkTurn({
   if (cfg.companyName) companyParts.push(`Company: ${cfg.companyName}`);
   if (deptId !== 'general') companyParts.push(`Department Profile: ${deptProf.label} — ${deptProf.guidance}`);
   if (cfg.companyPolicy) companyParts.push(`Company Policy & Guardrails:\n${cfg.companyPolicy.slice(0, 3000)}`);
-  const companyContextBlock = companyParts.length ? `[Company & Department Context]\n${companyParts.join('\n')}` : '';
+  const vaultCtx = await contextVault.buildCopilotVaultContext(prompt).catch(() => '');
+  if (vaultCtx) companyParts.push(vaultCtx);
+  const companyContextBlock = companyParts.length ? `[Company & Department Context]\n${companyParts.join('\n\n')}` : '';
   const skillsSummary = chatScope === 'quick' ? '' : skillsEngine.buildSkillsPromptSummary(workspace, deptId);
   const mcpDiscovery = await mcpClient.discoverAllEnabledTools(chatScope === 'quick' ? '' : workspace).catch(() => ({ tools: [], metaByQualified: new Map(), servers: [] }));
 
@@ -2465,7 +2468,17 @@ async function runCoworkTurn({
   };
   const requestedMode = mode || 'auto';
   const isPacific = requestedMode === 'pacific';
-  const autoPicked = requestedMode === 'auto' ? pickAutoMode(prompt) : null;
+  let autoDecision = null;
+  let autoPicked = null;
+  if (requestedMode === 'auto') {
+    onEvent('phase', { phase: 'routing', label: 'Auto routing (System One)…' });
+    autoDecision = await endpoint.routeAutoMode({
+      prompt,
+      hasAttachments: Boolean((images && images.length > 0) || (pinnedFiles && pinnedFiles.length > 0)),
+      signal,
+    }).catch(() => null);
+    autoPicked = autoDecision?.route || pickAutoMode(prompt);
+  }
   const effectiveMode = isPacific
     ? 'pacific'
     : (autoPicked || (requestedMode === 'copilot_b' ? 'fast' : (requestedMode === 'copilot' ? 'smart' : requestedMode)));
@@ -2474,14 +2487,20 @@ async function runCoworkTurn({
     ? guardModel(cfg.fastModel, 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning')
     : guardModel(cfg.smartModel, 'prov:nebius-eu-west2/thinkingmachines/Inkling-2-Small');
   const shortOrchName = orchestratorModel.replace(/^prov:[^/]+\//i, '').replace(/:latest$/, '');
+  const routerTag = autoDecision?.source === 'systemone'
+    ? `Auto (${autoDecision.model} · ${Math.round((autoDecision.confidence || 0.8) * 100)}%)`
+    : 'Auto';
   const orchestratorLabel = isPacific
     ? `Pacific Chief · ${shortOrchName}`
     : autoPicked
-      ? `Auto → ${isFastOrch ? 'Fast' : 'Smart'} · ${shortOrchName}`
+      ? `${routerTag} → ${isFastOrch ? 'Fast' : 'Smart'} · ${shortOrchName}`
       : `${isFastOrch ? 'Fast' : 'Smart'} · ${shortOrchName}`;
 
   if (autoPicked) {
-    onEvent('phase', { phase: 'routing', label: `Auto → ${isFastOrch ? 'Fast (Lightning)' : 'Smart (Inkling)'}` });
+    onEvent('phase', {
+      phase: 'routing',
+      label: `${routerTag} → ${isFastOrch ? 'Fast (Lightning)' : 'Smart (Inkling)'}${autoDecision?.elapsedMs ? ` · ${autoDecision.elapsedMs}ms` : ''}`,
+    });
   }
   onEvent('phase', { phase: 'planning', label: `${orchestratorLabel} planning…` });
 

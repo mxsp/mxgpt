@@ -50,9 +50,8 @@ const DEFAULT_SETTINGS = {
   apiKey: '',
   fastModel: 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning',
   smartModel: 'prov:nebius-eu-west2/thinkingmachines/Inkling-2-Small',
-  copilotBModel: 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning',
-  agentModel: 'lfm3:latest',
-  graphMapperModel: 'lfm3:latest',
+  agentModel: 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning',
+  graphMapperModel: 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning',
   customInstructions: '',
   defaultMode: 'auto', // 'auto' | 'fast' | 'smart' | 'pacific'
   think: 'low', // 'off' | 'low' | 'medium' | 'high'

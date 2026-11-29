@@ -512,7 +512,7 @@ async function mapProjectWithFastModel({ projectId = '', workspace = '', useFast
   }
 
   const cfg = storage.getSettings();
-  const fastModel = cfg.graphMapperModel || cfg.fastModel || 'lfm3:latest';
+  const fastModel = cfg.graphMapperModel || cfg.fastModel || 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning';
   onProgress?.({ phase: 'mapping', message: `Mapping semantics with Fast model (${fastModel.replace(/:latest$/, '')})…` });
 
   // Build ultra-compact digest so the Fast model responds in ~1-3 seconds

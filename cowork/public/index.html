@@ -165,7 +165,7 @@
         <span class="upd-dot" id="updDot" hidden></span>
         <svg><use href="#i-download"/></svg>
         <span id="updBtnLabel">Updates</span>
-        <span class="upd-ver" id="appVersionBadge">v2.7.5</span>
+        <span class="upd-ver" id="appVersionBadge">v2.8.0</span>
       </button>
       <div class="user-row">
         <button class="user-chip" id="openSettingsBtn" title="Endpoint, providers &amp; account settings">
@@ -726,6 +726,7 @@
       <button type="button" data-stab="usage">Usage</button>
       <button type="button" data-stab="tools">Tools</button>
       <button type="button" data-stab="company">Company &amp; MCP</button>
+      <button type="button" data-stab="vault">Context Vault</button>
       <button type="button" data-stab="container">Container</button>
     </div>
     <div class="modal-body">
@@ -744,27 +745,22 @@
         </div>
         <div class="field-row">
           <label class="field">
-            <span>Copilot (B) Orchestrator Model</span>
-            <input type="text" id="setCopilotBModel" list="availableModelsList" placeholder="nemotron-3.5-lightning" />
+            <span>Subagent / Worker Model (Nebius Test Lightning)</span>
+            <input type="text" id="setAgentModel" list="availableModelsList" placeholder="prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning" />
           </label>
           <label class="field">
-            <span>Subagent / Worker Model</span>
-            <input type="text" id="setAgentModel" list="availableModelsList" placeholder="lfm3:latest" />
+            <span>Knowledge Graph Mapper Model (Nebius Test Lightning)</span>
+            <input type="text" id="setGraphMapperModel" list="availableModelsList" placeholder="prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning" />
           </label>
         </div>
         <div class="field-row">
-          <label class="field">
-            <span>Knowledge Graph Mapper Model</span>
-            <input type="text" id="setGraphMapperModel" list="availableModelsList" placeholder="lfm3:latest" />
-          </label>
           <label class="field" style="flex:0.7">
             <span>Default Mode</span>
             <select id="setDefaultMode">
-              <option value="copilot">Copilot</option>
-              <option value="copilot_b">Copilot (B)</option>
+              <option value="auto">Auto (System One Router)</option>
+              <option value="fast">Fast (Lightning Orchestrator)</option>
+              <option value="smart">Smart (Inkling Orchestrator)</option>
               <option value="pacific">Pacific Council (6 Agents + Chief ×3)</option>
-              <option value="smart">Smart</option>
-              <option value="fast">Fast</option>
             </select>
           </label>
           <label class="field" style="flex:0.6">
@@ -784,8 +780,7 @@
             <div class="fm-target" id="fmTarget">
               <button type="button" data-target="fast" class="on">Fast</button>
               <button type="button" data-target="smart">Smart</button>
-              <button type="button" data-target="copilot_b">Copilot B</button>
-              <button type="button" data-target="agent">Agent</button>
+              <button type="button" data-target="agent">Subagent</button>
               <button type="button" data-target="graph">Graph</button>
             </div>
           </div>
@@ -1151,6 +1146,13 @@
         <div style="display:flex;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap">
           <button type="button" class="btn primary" id="accSignInBtn">Sign In &amp; Verify Account</button>
           <span id="accSetStatus" class="muted-note"></span>
+        </div>
+      </div>
+
+      <!-- Tab: End-to-End Encrypted Company Context Vault (SQL + Graph) -->
+      <div class="stab-pane" data-spane="vault">
+        <div id="vaultPanelRoot">
+          <div class="muted-note">Loading Encrypted Context Vault…</div>
         </div>
       </div>
     </div>
