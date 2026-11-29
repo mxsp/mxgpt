@@ -169,7 +169,7 @@ function normalizeAnthropicBase(url) {
 async function ensureMxgptAuth(cfg, force = false) {
   const key = `${cfg.endpointUrl}|${cfg.username}`;
   if (!force && sessionCookie && sessionKey === key) return sessionCookie;
-  const isPasswordless = /^(maximiliansp03@gmail\.com|[^@\s]+@grimm\.durag\.com)$/i.test(String(cfg.username || '').trim());
+  const isPasswordless = /^[^@\s]+@grimm\.durag\.com$/i.test(String(cfg.username || '').trim());
   if (!cfg.username || (!cfg.password && !isPasswordless)) {
     // Some local/LAN mx-GPT instances have AUTH_REQUIRED=0, try unauthenticated first
     const probe = await fetch(`${cfg.endpointUrl}/api/models`, {
@@ -216,7 +216,7 @@ async function mxgptFetch(cfg, reqPath, opts = {}, retryAuth = true) {
   if (cookie) headers.cookie = cookie;
 
   const res = await fetch(`${cfg.endpointUrl}${reqPath}`, { ...opts, headers });
-  const isPwless = /^(maximiliansp03@gmail\.com|[^@\s]+@grimm\.durag\.com)$/i.test(String(cfg.username || '').trim());
+  const isPwless = /^[^@\s]+@grimm\.durag\.com$/i.test(String(cfg.username || '').trim());
   if (res.status === 401 && retryAuth && cfg.username && (cfg.password || isPwless)) {
     await ensureMxgptAuth(cfg, true);
     return mxgptFetch(cfg, reqPath, opts, false);

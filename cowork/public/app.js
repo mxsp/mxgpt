@@ -708,7 +708,7 @@ function closePanel() {
 
 // ---- Account & Connection Header/Footer State
 function isPasswordlessEmail(u) {
-  return /^(maximiliansp03@gmail\.com|[^@\s]+@grimm\.durag\.com)$/i.test(String(u || '').trim());
+  return /^[^@\s]+@grimm\.durag\.com$/i.test(String(u || '').trim());
 }
 
 function renderAccountUI() {
@@ -868,7 +868,7 @@ async function boot() {
   S.projects = projData?.projects || [];
   S.activeProject = projData?.activeProject || null;
 
-  $('#appVersionBadge').textContent = `v${info.version || '2.5.0'}`;
+  $('#appVersionBadge').textContent = `v${info.version || '2.6.0'}`;
   applyThemeUI(S.settings.theme || 'light');
   setMode(S.settings.defaultMode || 'copilot');
   setThink(S.settings.think || 'low');
@@ -6647,7 +6647,7 @@ projZoneDrop.addEventListener('drop', async (e) => {
 boot().catch((e) => toast(`Startup error: ${e.message}`, 5000));
 
 /* ============================================================================
- * Integrated Live Browser Pane + AI Browser Tools Bridge (v2.5.0)
+ * Integrated Live Browser Pane + AI Browser Tools Bridge (v2.6.0)
  * ============================================================================ */
 (() => {
   const wv = document.getElementById('browserWebview');
