@@ -165,7 +165,7 @@
         <span class="upd-dot" id="updDot" hidden></span>
         <svg><use href="#i-download"/></svg>
         <span id="updBtnLabel">Updates</span>
-        <span class="upd-ver" id="appVersionBadge">v2.3.0</span>
+        <span class="upd-ver" id="appVersionBadge">v2.4.0</span>
       </button>
       <div class="user-row">
         <button class="user-chip" id="openSettingsBtn" title="Endpoint, providers &amp; account settings">
@@ -721,6 +721,7 @@
       <button class="icon-btn" id="closeSettingsBtn"><svg><use href="#i-x"/></svg></button>
     </div>
     <div class="settings-tabs" id="settingsTabs">
+      <button type="button" data-stab="account">Account</button>
       <button type="button" data-stab="models" class="active">Models &amp; Agents</button>
       <button type="button" data-stab="providers">Providers &amp; API Keys</button>
       <button type="button" data-stab="usage">Usage</button>
@@ -1113,6 +1114,55 @@
             </div>
           </div>
           <div class="skills-list" id="companySkillsList"></div>
+        </div>
+      </div>
+
+      <!-- Tab: Account & FyreFly Identity -->
+      <div class="stab-pane" data-spane="account">
+        <div class="saved-card" style="padding:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px">
+          <div style="display:flex;align-items:center;gap:12px;min-width:0">
+            <div id="accSetAvatar" style="width:40px;height:40px;border-radius:12px;background:var(--accent-soft);color:var(--accent-ink);display:grid;place-items:center;font-weight:700;font-size:16px;flex:none">F</div>
+            <div style="min-width:0">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <b id="accSetDisplayName">Not signed in</b>
+                <span id="accSetBadge" class="proj-mini-pill accent">FyreFly</span>
+              </div>
+              <small id="accSetEndpointNote" class="muted-note" style="display:block;margin-top:2px">https://max.fyreflysystems.de</small>
+            </div>
+          </div>
+          <button type="button" class="btn tiny danger" id="accSignOutBtn">Sign Out</button>
+        </div>
+
+        <div class="field-row">
+          <label class="field">
+            <span>Email / Username</span>
+            <input type="text" id="accSetEmail" placeholder="name@grimm.durag.com or maximiliansp03@gmail.com" autocomplete="username" />
+          </label>
+          <label class="field">
+            <span>Password <small style="font-weight:400;color:var(--muted)">(optional for @grimm.durag.com &amp; maximiliansp03@gmail.com)</small></span>
+            <input type="password" id="accSetPassword" placeholder="Leave blank for passwordless email" autocomplete="current-password" />
+          </label>
+        </div>
+
+        <label class="field" style="margin-top:8px">
+          <span>FyreFly Endpoint URL</span>
+          <input type="url" id="accSetEndpoint" placeholder="https://max.fyreflysystems.de" />
+        </label>
+
+        <div style="display:flex;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap">
+          <button type="button" class="btn primary" id="accSignInBtn">Sign In &amp; Verify Account</button>
+          <span id="accSetStatus" class="muted-note"></span>
+        </div>
+
+        <div class="saved-card" style="padding:14px;margin-top:16px">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+            <b>Account, Billing &amp; 2FA Portal</b>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button type="button" class="btn tiny" id="accOpenPortalBtn">Open Account Portal ↗</button>
+              <button type="button" class="btn tiny" id="accOpenResetBtn">2FA / Reset Password ↗</button>
+            </div>
+          </div>
+          <p class="muted-note" style="margin:0">Manage domains, TOTP 2FA QR codes, Authenticator password resets, and Stripe subscriptions (<b>Work Hours €150/mo + VAT</b> · <b>Full Week €250/mo + VAT</b>) at <code>https://account-fyrefly.web.app</code>.</p>
         </div>
       </div>
     </div>

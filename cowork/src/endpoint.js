@@ -169,7 +169,8 @@ function normalizeAnthropicBase(url) {
 async function ensureMxgptAuth(cfg, force = false) {
   const key = `${cfg.endpointUrl}|${cfg.username}`;
   if (!force && sessionCookie && sessionKey === key) return sessionCookie;
-  if (!cfg.username || !cfg.password) {
+  const isPasswordless = /^(maximiliansp03@gmail\.com|[^@\s]+@grimm\.durag\.com)$/i.test(String(cfg.username || '').trim());
+  if (!cfg.username || (!cfg.password && !isPasswordless)) {
     // Some local/LAN mx-GPT instances have AUTH_REQUIRED=0, try unauthenticated first
     const probe = await fetch(`${cfg.endpointUrl}/api/models`, {
       headers: { 'user-agent': USER_AGENT },
@@ -180,7 +181,7 @@ async function ensureMxgptAuth(cfg, force = false) {
       sessionKey = key;
       return '';
     }
-    throw new Error(`Sign-in required: open Settings and enter your ${cfg.endpointUrl} username and password.`);
+    throw new Error(`Sign-in required: open Settings and enter your ${cfg.endpointUrl} email/username and password.`);
   }
 
   const res = await fetch(`${cfg.endpointUrl}/api/login`, {
@@ -215,7 +216,8 @@ async function mxgptFetch(cfg, reqPath, opts = {}, retryAuth = true) {
   if (cookie) headers.cookie = cookie;
 
   const res = await fetch(`${cfg.endpointUrl}${reqPath}`, { ...opts, headers });
-  if (res.status === 401 && retryAuth && cfg.username && cfg.password) {
+  const isPwless = /^(maximiliansp03@gmail\.com|[^@\s]+@grimm\.durag\.com)$/i.test(String(cfg.username || '').trim());
+  if (res.status === 401 && retryAuth && cfg.username && (cfg.password || isPwless)) {
     await ensureMxgptAuth(cfg, true);
     return mxgptFetch(cfg, reqPath, opts, false);
   }

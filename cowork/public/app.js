@@ -707,6 +707,10 @@ function closePanel() {
 }
 
 // ---- Account & Connection Header/Footer State
+function isPasswordlessEmail(u) {
+  return /^(maximiliansp03@gmail\.com|[^@\s]+@grimm\.durag\.com)$/i.test(String(u || '').trim());
+}
+
 function renderAccountUI() {
   const s = S.settings || {};
   let host = 'max.fyreflysystems.de';
@@ -714,7 +718,7 @@ function renderAccountUI() {
 
   const preset = S.providerPresets.find((p) => p.id === s.providerPreset);
   const displayName = s.endpointType === 'mxgpt'
-    ? (s.username ? `User ${s.username}` : 'mx-GPT')
+    ? (s.username ? (s.username.includes('@') ? s.username : `User ${s.username}`) : 'mx-GPT')
     : (preset?.label || s.endpointType || 'Provider');
 
   $('#userName').textContent = displayName;
@@ -723,13 +727,69 @@ function renderAccountUI() {
   $('#footProviderBtn').textContent = host;
   $('#modeHint').textContent = modeHintText(S.mode);
   updateGreeting();
+
+  // Sync Settings -> Account tab UI
+  wireAccountSettingsOnce();
+  if ($('#accSetDisplayName')) {
+    $('#accSetDisplayName').textContent = s.username || 'Not signed in';
+    $('#accSetAvatar').textContent = ((s.username || 'F')[0] || 'F').toUpperCase();
+    $('#accSetEndpointNote').textContent = s.endpointUrl || 'https://max.fyreflysystems.de';
+    const badge = $('#accSetBadge');
+    if (badge) {
+      if (isPasswordlessEmail(s.username)) badge.textContent = 'Passwordless · 24/7';
+      else if (s.username) badge.textContent = 'Signed In';
+      else badge.textContent = 'Guest';
+    }
+    if ($('#accSetEmail') && !$('#accSetEmail').matches(':focus')) $('#accSetEmail').value = s.username || '';
+    if ($('#accSetEndpoint') && !$('#accSetEndpoint').matches(':focus')) $('#accSetEndpoint').value = s.endpointUrl || 'https://max.fyreflysystems.de';
+  }
+}
+
+function wireAccountSettingsOnce() {
+  if (S._accSetWired) return;
+  S._accSetWired = true;
+  $('#accSignInBtn')?.addEventListener('click', async () => {
+    const email = ($('#accSetEmail')?.value || '').trim();
+    const password = $('#accSetPassword')?.value || '';
+    const endpointUrl = ($('#accSetEndpoint')?.value || 'https://max.fyreflysystems.de').trim().replace(/\/+$/, '');
+    const st = $('#accSetStatus');
+    if (!email) { if (st) st.textContent = 'Enter your email or username.'; return; }
+    if (!password && !isPasswordlessEmail(email)) {
+      if (st) st.textContent = 'Password required (unless using @grimm.durag.com or maximiliansp03@gmail.com).';
+      return;
+    }
+    if (st) st.textContent = 'Signing in & verifying connection…';
+    try {
+      const saved = await CW.saveSettings({
+        endpointType: 'mxgpt',
+        endpointUrl,
+        username: email,
+        password: password || '',
+        signedIn: true,
+      });
+      S.settings = saved.settings || S.settings;
+      if ($('#accSetPassword')) $('#accSetPassword').value = '';
+      const test = await CW.testEndpoint();
+      if (!test?.ok) throw new Error(test?.error || 'Connection test failed');
+      renderAccountUI();
+      if (st) st.textContent = `Connected as ${email} (${test.models?.length || 0} models available)`;
+      toast(`Signed in as ${email}`);
+      checkConnectionQuiet();
+    } catch (e) {
+      if (st) st.textContent = `Sign-in failed: ${e.message}`;
+      toast(e.message, 4000);
+    }
+  });
+  $('#accSignOutBtn')?.addEventListener('click', () => $('#settingsLogoutBtn')?.click());
+  $('#accOpenPortalBtn')?.addEventListener('click', () => CW.openExternal('https://account-fyrefly.web.app'));
+  $('#accOpenResetBtn')?.addEventListener('click', () => CW.openExternal('https://account-fyrefly.web.app'));
 }
 
 function shouldShowLogin() {
   const s = S.settings || {};
   if (s.signedIn) return false;
   if (s.endpointType === 'ollama') return false;
-  if (s.endpointType === 'mxgpt' && s.username && s.hasPassword) return false;
+  if (s.endpointType === 'mxgpt' && s.username && (s.hasPassword || /^(maximiliansp03@gmail\.com|[^@\s]+@grimm\.durag\.com)$/i.test(String(s.username).trim()))) return false;
   if ((s.endpointType === 'openai' || s.endpointType === 'anthropic') && s.hasApiKey) return false;
   return true;
 }
@@ -810,7 +870,7 @@ async function boot() {
   S.projects = projData?.projects || [];
   S.activeProject = projData?.activeProject || null;
 
-  $('#appVersionBadge').textContent = `v${info.version || '2.3.0'}`;
+  $('#appVersionBadge').textContent = `v${info.version || '2.4.0'}`;
   applyThemeUI(S.settings.theme || 'light');
   setMode(S.settings.defaultMode || 'copilot');
   setThink(S.settings.think || 'low');
@@ -6589,7 +6649,7 @@ projZoneDrop.addEventListener('drop', async (e) => {
 boot().catch((e) => toast(`Startup error: ${e.message}`, 5000));
 
 /* ============================================================================
- * Integrated Live Browser Pane + AI Browser Tools Bridge (v2.3.0)
+ * Integrated Live Browser Pane + AI Browser Tools Bridge (v2.4.0)
  * ============================================================================ */
 (() => {
   const wv = document.getElementById('browserWebview');
