@@ -856,6 +856,29 @@ function selectLoginPreset(id) {
   $('#lpFast').value = p.fastModel || '';
   $('#lpSmart').value = p.smartModel || '';
   $('#lpKeyWrap').hidden = p.endpointType === 'ollama';
+  const discBox = $('#lpOllamaDiscoverBox');
+  if (discBox) {
+    discBox.hidden = p.endpointType !== 'ollama';
+    if (p.endpointType === 'ollama' && !S._lpOllamaScanned) {
+      S._lpOllamaScanned = true;
+      runOllamaDiscovery({
+        statusEl: $('#lpOllamaDiscoverStatus'),
+        listEl: $('#lpOllamaDiscoverList'),
+        btnEl: $('#lpDiscoverOllamaBtn'),
+        onPick: (srv) => {
+          $('#lpUrl').value = srv.url;
+          if (srv.models?.length) {
+            const first = srv.models[0].name;
+            const smart = srv.models.find((m) => /14b|20b|24b|27b|30b|32b|70b|inkling|qwen|granite|deepseek|llama/i.test(m.name))?.name || first;
+            const fast = srv.models.find((m) => /3b|4b|7b|8b|9b|mini|flash|lightning|lfm/i.test(m.name))?.name || first;
+            $('#lpFast').value = fast;
+            $('#lpSmart').value = smart;
+          }
+          toast(`Selected Ollama at ${srv.url} (${srv.modelCount} models)`);
+        },
+      });
+    }
+  }
   renderLoginProviderChips();
 }
 
@@ -4589,6 +4612,68 @@ async function loadContainerHistory() {
 function syncProviderAuthUI(endpointType) {
   $('#authFields').style.display = endpointType === 'mxgpt' ? 'flex' : 'none';
   $('#apiKeyField').hidden = !(endpointType === 'openai' || endpointType === 'anthropic');
+  const discBox = $('#ollamaDiscoverBox');
+  if (discBox) discBox.hidden = endpointType !== 'ollama';
+}
+
+async function runOllamaDiscovery({ statusEl, listEl, btnEl, onPick }) {
+  if (!CW.discoverOllama || !statusEl || !listEl) return;
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = 'Scanning…'; }
+  statusEl.textContent = 'Scanning localhost & LAN subnets for Ollama servers (port 11434)…';
+  listEl.innerHTML = '';
+  try {
+    const res = await CW.discoverOllama({ scanLan: true });
+    const servers = Array.isArray(res?.servers) ? res.servers : [];
+    const subInfo = res?.subnets?.length ? ` · subnets: ${res.subnets.join(', ')}` : '';
+    if (!servers.length) {
+      statusEl.textContent = `No Ollama servers found (scanned ${res?.scannedHosts || 0} hosts in ${res?.elapsedMs || 0}ms${subInfo}). Ensure Ollama is running with OLLAMA_HOST=0.0.0.0 for LAN access.`;
+      return;
+    }
+    statusEl.textContent = `Found ${servers.length} Ollama server${servers.length > 1 ? 's' : ''} (scanned ${res.scannedHosts} hosts in ${res.elapsedMs}ms${subInfo}):`;
+    for (const srv of servers) {
+      const card = document.createElement('div');
+      card.className = 'ollama-srv-card';
+      const topModels = (srv.models || []).slice(0, 4).map((m) => m.name).join(', ');
+      const extraCount = Math.max(0, (srv.models?.length || 0) - 4);
+      const badge = srv.isLocal
+        ? '<span class="ollama-srv-badge local">Local</span>'
+        : '<span class="ollama-srv-badge lan">LAN</span>';
+      const hostLabel = srv.hostname && srv.hostname !== srv.host ? `${srv.hostname} (${srv.url})` : srv.url;
+      card.innerHTML = `
+        <div class="ollama-srv-info">
+          <div class="ollama-srv-title">${badge} <strong>${esc(hostLabel)}</strong> <span class="ollama-srv-meta">${srv.latencyMs}ms${srv.version ? ` · v${esc(srv.version)}` : ''} · ${srv.modelCount} model${srv.modelCount === 1 ? '' : 's'}</span></div>
+          <div class="ollama-srv-models">${topModels ? esc(topModels) + (extraCount ? ` +${extraCount} more` : '') : 'No models pulled yet'}</div>
+        </div>
+        <button type="button" class="btn tiny primary">Use</button>
+      `;
+      card.querySelector('button').onclick = () => onPick?.(srv);
+      listEl.appendChild(card);
+    }
+  } catch (err) {
+    statusEl.textContent = `Discovery failed: ${err.message || err}`;
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = 'Scan LAN'; }
+  }
+}
+
+function pickDiscoveredOllamaInSettings(srv) {
+  $('#setEndpointType').value = 'ollama';
+  $('#setEndpointUrl').value = srv.url;
+  S.selectedPreset = 'ollama';
+  syncProviderAuthUI('ollama');
+  renderProviderChips();
+  if (Array.isArray(srv.models) && srv.models.length) {
+    S.availableModels = srv.models;
+    renderFetchedModels(srv.models);
+    const names = new Set(srv.models.map((m) => m.name));
+    const first = srv.models[0].name;
+    const smartPick = srv.models.find((m) => /14b|20b|24b|27b|30b|32b|70b|inkling|qwen|granite|deepseek|llama/i.test(m.name))?.name || first;
+    const fastPick = srv.models.find((m) => /3b|4b|7b|8b|9b|mini|flash|lightning|lfm/i.test(m.name))?.name || first;
+    if (!names.has($('#setFastModel').value)) $('#setFastModel').value = fastPick;
+    if (!names.has($('#setSmartModel').value)) $('#setSmartModel').value = smartPick;
+    if ($('#setAgentModel') && !names.has($('#setAgentModel').value)) $('#setAgentModel').value = fastPick;
+  }
+  toast(`Selected Ollama at ${srv.url} (${srv.modelCount} models) — click Save Settings to apply`);
 }
 
 function renderProviderChips() {
@@ -4617,6 +4702,15 @@ function selectProviderPreset(presetId, fillFields = true) {
   }
   syncProviderAuthUI($('#setEndpointType').value);
   renderProviderChips();
+  if (p.endpointType === 'ollama' && !S._settingsOllamaScanned) {
+    S._settingsOllamaScanned = true;
+    runOllamaDiscovery({
+      statusEl: $('#ollamaDiscoverStatus'),
+      listEl: $('#ollamaDiscoverList'),
+      btnEl: $('#discoverOllamaBtn'),
+      onPick: pickDiscoveredOllamaInSettings,
+    });
+  }
 }
 
 function renderFetchedModels(models) {
@@ -5550,7 +5644,39 @@ if ($('#quickSwitchOllamaBtn')) {
     $('#setEndpointUrl').value = 'http://localhost:11434';
     $('#setLocalOllamaOnly').checked = true;
     selectProviderPreset('ollama', false);
-    toast('Configured for Local Ollama (http://localhost:11434) — click Save Settings');
+    toast('Configured for Local Ollama — scanning LAN for Ollama servers…');
+  };
+}
+if ($('#discoverOllamaBtn')) {
+  $('#discoverOllamaBtn').onclick = () => {
+    S._settingsOllamaScanned = true;
+    runOllamaDiscovery({
+      statusEl: $('#ollamaDiscoverStatus'),
+      listEl: $('#ollamaDiscoverList'),
+      btnEl: $('#discoverOllamaBtn'),
+      onPick: pickDiscoveredOllamaInSettings,
+    });
+  };
+}
+if ($('#lpDiscoverOllamaBtn')) {
+  $('#lpDiscoverOllamaBtn').onclick = () => {
+    S._lpOllamaScanned = true;
+    runOllamaDiscovery({
+      statusEl: $('#lpOllamaDiscoverStatus'),
+      listEl: $('#lpOllamaDiscoverList'),
+      btnEl: $('#lpDiscoverOllamaBtn'),
+      onPick: (srv) => {
+        $('#lpUrl').value = srv.url;
+        if (srv.models?.length) {
+          const first = srv.models[0].name;
+          const smart = srv.models.find((m) => /14b|20b|24b|27b|30b|32b|70b|inkling|qwen|granite|deepseek|llama/i.test(m.name))?.name || first;
+          const fast = srv.models.find((m) => /3b|4b|7b|8b|9b|mini|flash|lightning|lfm/i.test(m.name))?.name || first;
+          $('#lpFast').value = fast;
+          $('#lpSmart').value = smart;
+        }
+        toast(`Selected Ollama at ${srv.url} (${srv.modelCount} models)`);
+      },
+    });
   };
 }
 $('#chatSearch').oninput = (e) => { S.chatSearch = e.target.value; renderSidebarTree(); };

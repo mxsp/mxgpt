@@ -194,6 +194,79 @@ function resolveSafe(inputPath = '', baseDir = getWorkspace()) {
   return { root, abs, rel };
 }
 
+const SKIP_FUZZY_DIRS = new Set(['node_modules', '.git', '.svn', '.hg', 'dist', 'build', 'out', '.next', '__pycache__', '.venv', 'venv', 'target', 'bin', 'obj']);
+
+/**
+ * Resolve an existing file in the workspace. If the exact path does not exist,
+ * searches workspace subdirectories for a unique suffix or case-insensitive basename match
+ * (preventing raw ENOENT errors when a model omits a subdirectory prefix like "Application/debugCli.c").
+ */
+async function resolveExistingFile(inputPath = '', baseDir = getWorkspace()) {
+  const safe = resolveSafe(inputPath, baseDir);
+  try {
+    const st = await fsp.stat(safe.abs);
+    if (st.isFile()) return { ...safe, resolvedViaFallback: false };
+  } catch {}
+
+  const normQuery = String(safe.rel || inputPath || '').replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+  const baseQuery = path.basename(normQuery);
+  if (!baseQuery) {
+    throw new Error(`File not found: "${inputPath}"`);
+  }
+
+  const suffixMatches = [];
+  const baseMatches = [];
+  let scanned = 0;
+  const MAX_SCAN = 4000;
+
+  async function walk(dir, depth) {
+    if (depth > 8 || scanned >= MAX_SCAN) return;
+    let entries;
+    try {
+      entries = await fsp.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (scanned >= MAX_SCAN) return;
+      if (ent.name.startsWith('.') && ent.name !== '.env' && ent.name !== '.coworkrules') continue;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (SKIP_FUZZY_DIRS.has(ent.name)) continue;
+        await walk(full, depth + 1);
+      } else if (ent.isFile()) {
+        scanned++;
+        const rel = path.relative(safe.root, full).replace(/\\/g, '/');
+        const relLow = rel.toLowerCase();
+        if (relLow === normQuery || relLow.endsWith('/' + normQuery)) {
+          suffixMatches.push({ root: safe.root, abs: full, rel });
+        } else if (ent.name.toLowerCase() === baseQuery) {
+          baseMatches.push({ root: safe.root, abs: full, rel });
+        }
+      }
+    }
+  }
+
+  await walk(safe.root, 0);
+
+  if (suffixMatches.length === 1) {
+    return { ...suffixMatches[0], resolvedViaFallback: true };
+  }
+  if (suffixMatches.length > 1) {
+    const list = suffixMatches.slice(0, 6).map((m) => m.rel).join(', ');
+    throw new Error(`Ambiguous file path "${inputPath}". Matching files in workspace: ${list}`);
+  }
+  if (baseMatches.length === 1) {
+    return { ...baseMatches[0], resolvedViaFallback: true };
+  }
+  if (baseMatches.length > 1) {
+    const list = baseMatches.slice(0, 6).map((m) => m.rel).join(', ');
+    throw new Error(`File "${inputPath}" not found at that exact path. Matching files in workspace: ${list}`);
+  }
+
+  throw new Error(`File "${safe.rel || inputPath}" does not exist in workspace (${safe.root}). Use search_files or list_dir to discover actual file paths.`);
+}
+
 // ---- Pure-JS ZIP XML text extractor for .docx / .xlsx / .pptx / .odt
 function extractZipXmlText(buf) {
   const texts = [];
@@ -913,7 +986,7 @@ async function readFileContent(relPath, maxChars = 120000, baseDir = getWorkspac
 }
 
 async function readFileLines(relPath, { startLine = 1, endLine = 200, maxChars = 24000 } = {}, baseDir = getWorkspace()) {
-  const { abs, rel } = resolveSafe(relPath, baseDir);
+  const { abs, rel, resolvedViaFallback } = await resolveExistingFile(relPath, baseDir);
   const st = await fsp.stat(abs);
   const raw = await readTextContent(abs, 250000);
   const allLines = String(raw || '').replace(/\r\n/g, '\n').split('\n');
@@ -925,6 +998,7 @@ async function readFileLines(relPath, { startLine = 1, endLine = 200, maxChars =
   const truncated = numbered.length > maxChars;
   return {
     path: rel,
+    resolvedViaFallback: Boolean(resolvedViaFallback),
     size: st.size,
     sizeLabel: formatBytes(st.size),
     totalLines,
@@ -1264,6 +1338,7 @@ module.exports = {
   getWorkspace,
   navigateOsFolder,
   resolveSafe,
+  resolveExistingFile,
   listDir,
   readTextContent,
   readFileContent,

@@ -55,6 +55,140 @@ function extractJsonObject(text) {
   return null;
 }
 
+const KNOWN_INLINE_TOOL_NAMES = new Set([
+  'read_file', 'list_dir', 'search_files', 'git_inspect', 'inspect_spreadsheet',
+  'edit_file', 'write_file', 'file_action', 'edit_table', 'create_office_doc',
+  'fill_docx_template', 'run_code', 'start_server', 'list_servers',
+  'read_server_logs', 'stop_server', 'save_memory', 'open_url', 'open_in_sidebar',
+  'create_task', 'load_skill', 'ask_user', 'browser_open', 'browser_read',
+  'browser_click', 'browser_type', 'browser_eval', 'browser_navigate', 'browser_screenshot',
+]);
+
+function normalizeRecoveredToolCall(rawObj, idx = 0) {
+  if (!rawObj || typeof rawObj !== 'object') return null;
+  let name = String(rawObj.name || rawObj.tool || rawObj.function?.name || rawObj.type || '').trim().toLowerCase();
+  if (!name || !KNOWN_INLINE_TOOL_NAMES.has(name)) return null;
+
+  let args = rawObj.arguments ?? rawObj.args ?? rawObj.parameters ?? rawObj.function?.arguments;
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args); } catch { args = {}; }
+  }
+  if (!args || typeof args !== 'object') {
+    args = { ...rawObj };
+    delete args.name;
+    delete args.tool;
+    delete args.type;
+    delete args.function;
+  } else {
+    args = { ...args };
+  }
+
+  // Normalize common local-model arg quirks (e.g. Granite emitting {"type":"search_files","pattern":".c|.h","regex":"(?i)usb"})
+  if (name === 'search_files') {
+    if (!args.query) {
+      if (typeof args.regex === 'string' && args.regex.trim()) {
+        args.query = args.regex.replace(/^\(\?i\)/, '').trim();
+        args.regex = true;
+      } else if (typeof args.pattern === 'string' && args.pattern.trim()) {
+        args.query = args.pattern.trim();
+      } else if (typeof args.term === 'string' && args.term.trim()) {
+        args.query = args.term.trim();
+      }
+    }
+    if (typeof args.regex === 'string') {
+      args.regex = args.regex.toLowerCase() !== 'false';
+    }
+    if (!args.glob && typeof args.pattern === 'string' && /\*|\.[a-z0-9]{1,5}\b/i.test(args.pattern) && args.pattern !== args.query) {
+      const firstExt = args.pattern.split('|')[0].trim().replace(/^\*+/, '');
+      if (firstExt.startsWith('.')) args.glob = `*${firstExt}`;
+    }
+  }
+  if (name === 'read_file' && !args.path && args.file) {
+    args.path = args.file;
+  }
+
+  return {
+    id: `tc_rec_${Date.now().toString(36)}_${idx}`,
+    name,
+    args,
+  };
+}
+
+/**
+ * Recover malformed or inline text tool calls emitted by local models (e.g. Granite, Qwen, Llama)
+ * such as:
+ *   <tool_call>{"name":"read_file","arguments":{"path":"..."}}</tool_call>
+ *   <tool_call>file-actions JSON\n{"type":"read_file","path":"..."}\n```
+ *   ```tool_call\n{"name":"search_files",...}\n```
+ *   ```file-actions\n{"type":"read_file","path":"..."}\n```
+ */
+function extractInlineToolCalls(text) {
+  const src = String(text || '');
+  if (!src.trim()) return { toolCalls: [], cleanedText: '' };
+
+  const toolCalls = [];
+  let cleaned = src;
+
+  const tryPushFromPayload = (payload) => {
+    const trimmed = String(payload || '').trim();
+    if (!trimmed) return false;
+    let parsed = null;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      const startArr = trimmed.indexOf('[');
+      const endArr = trimmed.lastIndexOf(']');
+      const startObj = trimmed.indexOf('{');
+      const endObj = trimmed.lastIndexOf('}');
+      if (startArr >= 0 && endArr > startArr && (startObj < 0 || startArr < startObj)) {
+        try { parsed = JSON.parse(trimmed.slice(startArr, endArr + 1)); } catch {}
+      } else if (startObj >= 0 && endObj > startObj) {
+        try { parsed = JSON.parse(trimmed.slice(startObj, endObj + 1)); } catch {}
+      }
+    }
+    if (!parsed) return false;
+    const items = Array.isArray(parsed) ? parsed : [parsed];
+    let added = false;
+    for (const item of items) {
+      const tc = normalizeRecoveredToolCall(item, toolCalls.length);
+      if (tc) {
+        toolCalls.push(tc);
+        added = true;
+      }
+    }
+    return added;
+  };
+
+  // Pattern 1: <tool_call>...</tool_call>
+  cleaned = cleaned.replace(/<tool_call>([\s\S]*?)<\/tool_call>/gi, (full, body) => {
+    return tryPushFromPayload(body) ? '' : full;
+  });
+
+  // Pattern 2: Unclosed <tool_call> followed by optional header (e.g. "file-actions JSON") and closing ``` or EOF
+  cleaned = cleaned.replace(/<tool_call>[^\n{[]*([\s\S]*?)(?:```|$)/gi, (full, body) => {
+    return tryPushFromPayload(body) ? '' : full;
+  });
+
+  // Pattern 3: Fenced ```tool_call or ```tool JSON blocks
+  cleaned = cleaned.replace(/```(?:tool_call|tool|function_call)\s*\n([\s\S]*?)```/gi, (full, body) => {
+    return tryPushFromPayload(body) ? '' : full;
+  });
+
+  // Pattern 4: Fenced ```file-actions containing read-only inspection calls (read_file, search_files, list_dir, etc.)
+  cleaned = cleaned.replace(/```file-actions(?:\s+json)?\s*\n([\s\S]*?)```/gi, (full, body) => {
+    const trimmed = String(body || '').trim();
+    if (!/"(?:type|name)"\s*:\s*"(?:read_file|search_files|list_dir|git_inspect|inspect_spreadsheet)"/i.test(trimmed)) {
+      return full;
+    }
+    return tryPushFromPayload(trimmed) ? '' : full;
+  });
+
+  return {
+    toolCalls,
+    cleanedText: cleaned.replace(/\n{3,}/g, '\n\n').trim(),
+  };
+}
+
 async function extractSpecialBlocks(markdown, toolsCfg, stdExecTarget = '') {
   let fileActions = [];
   let tableEdits = [];
@@ -1002,6 +1136,8 @@ async function runAgenticToolLoop({
   let totalPromptTokens = 0;
   let totalEvalTokens = 0;
   let lastRes = null;
+  let prematureRecoveries = 0;
+  let lengthContinuations = 0;
   const failedSignatures = new Map();
   const executedBlocks = {
     fileActions: [],
@@ -1047,7 +1183,74 @@ async function runAgenticToolLoop({
       },
     };
 
-    const calls = Array.isArray(res.toolCalls) ? res.toolCalls : [];
+    let calls = Array.isArray(res.toolCalls) ? res.toolCalls : [];
+    let effectiveContent = res.content || '';
+    if (!calls.length && effectiveContent) {
+      const recovered = extractInlineToolCalls(effectiveContent);
+      if (recovered.toolCalls.length) {
+        calls = recovered.toolCalls;
+        effectiveContent = recovered.cleanedText;
+        lastRes.content = effectiveContent;
+        lastRes.toolCalls = calls;
+      }
+    }
+
+    // Auto-continue if the model hit max output tokens mid-response (no tool calls)
+    if (!calls.length && res.doneReason === 'length' && lengthContinuations < 1 && round < maxRounds && !signal?.aborted) {
+      lengthContinuations++;
+      onEvent('phase', { phase: 'synthesizing', label: 'Continuing response (reached token limit)…' });
+      curMessages.push(
+        { role: 'assistant', content: mask(effectiveContent) },
+        { role: 'user', content: 'Your previous response was cut off at the output token limit. Continue seamlessly from the exact point where you stopped without repeating earlier text.' }
+      );
+      const prevContent = effectiveContent;
+      const contRes = await endpoint.chatCompletion({
+        tier,
+        model,
+        systemPrompt,
+        messages: curMessages,
+        tools,
+        think: 'off',
+        priority,
+        signal,
+        onEvent: (ev) => {
+          if (ev.type === 'queue') onEvent('queue', ev);
+          else if (ev.type === 'text') onEvent('text', { delta: ev.delta });
+        },
+      });
+      totalElapsed += contRes.elapsedMs || 0;
+      totalEvalTokens += contRes.usage?.evalTokens || 0;
+      lastRes = {
+        ...contRes,
+        content: [prevContent, contRes.content].filter(Boolean).join('\n'),
+        thinking: [res.thinking, contRes.thinking].filter(Boolean).join('\n'),
+        elapsedMs: totalElapsed,
+        usage: {
+          ...(contRes.usage || {}),
+          promptTokens: totalPromptTokens || contRes.usage?.promptTokens || 0,
+          evalTokens: totalEvalTokens || contRes.usage?.evalTokens || 0,
+        },
+      };
+      return { res: lastRes, finalMessages: curMessages, executedBlocks, pendingCalls: [] };
+    }
+
+    // In-loop recovery if the model stopped abruptly with narration, raw shell command, or empty output
+    if (!calls.length && isPrematureIntentStop(effectiveContent, []) && prematureRecoveries < 1 && round < maxRounds && !signal?.aborted) {
+      prematureRecoveries++;
+      onEvent('phase', { phase: 'synthesizing', label: 'Recovering from abrupt stop…' });
+      const thoughtHint = String(res.thinking || '').trim().slice(0, 900);
+      if (effectiveContent.trim()) {
+        curMessages.push({ role: 'assistant', content: mask(effectiveContent.trim()) });
+      }
+      curMessages.push({
+        role: 'user',
+        content: mask(
+          `${thoughtHint ? `Your internal plan was:\n${thoughtHint}\n\n` : ''}You stopped prematurely without calling a tool or completing your answer. Either call the appropriate native tool (e.g. search_files, read_file, list_dir, edit_file, write_file, run_code) RIGHT NOW, or write your complete final Markdown answer directly. Never output raw <tool_call> tags, shell find/grep commands, or a raw file list dump.`
+        ),
+      });
+      continue;
+    }
+
     if (!calls.length || round >= maxRounds || signal?.aborted) {
       return { res: lastRes, finalMessages: curMessages, executedBlocks, pendingCalls: [] };
     }
@@ -1116,7 +1319,7 @@ async function runAgenticToolLoop({
     }));
     curMessages.push({
       role: 'assistant',
-      content: res.content ? mask(res.content) : null,
+      content: effectiveContent ? mask(effectiveContent) : null,
       tool_calls: assistantToolCalls,
     });
 
@@ -1641,12 +1844,22 @@ function isPrematureIntentStop(content, toolCalls = []) {
   if (Array.isArray(toolCalls) && toolCalls.length > 0) return false;
   const txt = String(content || '').trim();
   if (!txt) return true;
+  // Catch unparsed raw <tool_call> tags or malformed tool JSON fragments
+  if (/<tool_call\b/i.test(txt)) return true;
   if (/```(?:file-actions|code-run|table-edits)\b/i.test(txt)) return false;
   // Catch models mimicking synthetic tool text ("Prepared 1 code run..." or "[Tool run_code ...]") without actually calling a tool!
   if (/^(?:Prepared\s+\*{0,2}\d+\*{0,2}\s+(?:code run|file action|spreadsheet edit)|\[Tool\s+)/i.test(txt)) return true;
-  if (txt.length > 360) return false;
-  // Detect short narration-only stops like "Ich baue jetzt eine Flask-App und starte sie im Hintergrund." or "Let me create app.py and run it."
-  const announcesAction = /\b(ich (baue|erstelle|starte|führe|fuehre|schreibe|lege|mache|prüfe|pruefe|installiere|öffne|oeffne)|erstelle jetzt|baue jetzt|starte jetzt|lass mich|let me|i['’]ll|i will|now i['’]?ll|now i will|going to (create|build|write|run|start|launch|install|inspect)|creating|building|starting|launching|running)\b/i.test(txt);
+  // Catch models dumping a raw shell find/grep/ls command or a bare list of file paths without any analysis/answer
+  const lines = txt.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length >= 2) {
+    const filePathLines = lines.filter((l) => /^[a-z0-9_.\-/\\]+\.[a-z0-9]{1,6}$/i.test(l));
+    const hasShellCmd = lines.some((l) => /^(?:find|grep|rg|ls|dir|cat|head|tail)\s+/i.test(l));
+    if (filePathLines.length >= 3 && filePathLines.length >= lines.length * 0.6) return true;
+    if (hasShellCmd && txt.length < 900 && !/\b(summary|recommend|suggest|improve|issue|fix|conclusion|result)\b/i.test(txt)) return true;
+  }
+  if (txt.length > 420) return false;
+  // Detect short narration-only stops like "I'll inspect the relevant files..." or "Ich baue jetzt eine Flask-App..."
+  const announcesAction = /\b(ich (baue|erstelle|starte|führe|fuehre|schreibe|lege|mache|prüfe|pruefe|installiere|öffne|oeffne|suche|lese)|erstelle jetzt|baue jetzt|starte jetzt|lass mich|let me|i['’]ll|i will|now i['’]?ll|now i will|going to (create|build|write|run|start|launch|install|inspect|read|search|check)|creating|building|starting|launching|running|inspecting)\b/i.test(txt);
   const looksComplete = /\b(http:\/\/|https:\/\/|localhost:\d+|fertig|erfolgreich gestartet|läuft auf|laeuft auf|is now running|successfully started|completed)\b/i.test(txt);
   return announcesAction && !looksComplete;
 }
@@ -1679,20 +1892,26 @@ function buildSystemPrompt({
     ? `Execution Mode: AUTONOMOUS CLOSED LOOP (${[effAutoCode ? `auto-run on ${resolvedExecTarget.toUpperCase()}` : '', effAutoEdits ? 'auto-apply file & Office edits with 1-click Undo + instant syntax/formula verification' : ''].filter(Boolean).join(' + ')}).`
     : `Execution Mode: APPROVAL-GATED (read-only tools run immediately; file/table/code actions present approval cards).`;
 
-  const workflowProtocol = [
-    '1. INSPECT FIRST, NEVER GUESS: Before modifying existing code or spreadsheets, inspect them with read_file (exact line ranges), search_files (regex + glob), list_dir, git_inspect, or inspect_spreadsheet.',
-    '2. EXECUTE END-TO-END: Never stop halfway after creating a file when the user asked for a working app, script, analysis, or document. Complete the full loop: Inspect → Create/Patch → Verify syntax/dependencies → Run tests or start server & verify HTTP/output → Report.',
-    '3. SELF-HEAL ON ERRORS: Every file write/patch returns an automatic syntax check; every spreadsheet edit returns evaluated formula results; every code run returns exit code + stdout/stderr. If anything fails (syntax error, ImportError, failing test, #REF!, patch mismatch), diagnose from the tool output, fix the root cause, and re-verify before replying.',
-    '4. NEVER NARRATE WITHOUT ACTING: Do NOT stop with phrases like "I will now create app.py and run it" or fake text like "Prepared 1 code run...". Call the tool immediately. Do NOT repeat an identical failing tool call — inspect or change strategy.',
-    '5. USE THE RIGHT TOOL:',
-    '   - Existing code/config files → edit_file (surgical old_text → new_text patch, never rewrite whole large files).',
-    '   - New or small files → write_file.',
-    '   - One-shot scripts, installs, builds, tests → run_code (supports cwd & timeout_sec; on Linux PEP 668 use python3 -m venv .venv && .venv/bin/pip install ... — subsequent Python runs auto-use .venv).',
-    '   - Web apps & long-running servers (Flask, FastAPI, Vite, Node) → start_server (non-blocking, captures listening URL & logs) + read_server_logs, then verify the live endpoint with a quick run_code HTTP check.',
-    '   - Spreadsheets (.xlsx / .csv) → edit_table with real Excel formulas (=SUM, =AVERAGE, =IF, =ROUND, cross-sheet refs) instead of hardcoded totals; supports A1 refs, set_range, sort_rows, add_sheet, rename_sheet.',
-    '   - Branded Word templates → fill_docx_template (preserves logos/headers/styles). Fresh Word/Slides/Calendar → create_office_doc (docx / pptx / ics).',
-    '6. EVIDENCE-BACKED REPORTING: Never fabricate file contents, command outputs, test results, or URLs. In your final response, concisely list files created/modified (relative paths), commands/tests verified, live URLs (if running), and any follow-up options.',
-  ];
+  const workflowProtocol = useNativeTools
+    ? [
+        '1. INSPECT FIRST, NEVER GUESS: Before answering about or modifying existing files, inspect them with search_files, list_dir, read_file (exact line ranges), git_inspect, or inspect_spreadsheet. Always use relative workspace paths returned by tools — never guess unseen filenames.',
+        '2. EXECUTE END-TO-END: Complete the full loop before stopping: Inspect → Analyze/Edit → Verify (syntax/tests/server check) → Report a clear, actionable final Markdown answer.',
+        '3. SELF-HEAL ON ERRORS: If a tool returns an error (file not found, syntax check failed, test failed, #REF!, patch mismatch), diagnose from the output, adjust, and retry — never repeat an identical failing tool call.',
+        '4. NEVER STALL OR LEAK RAW TOOL SYNTAX: Never stop after saying "Let me read X" or "I will inspect Y" — call the tool immediately. NEVER write raw <tool_call> tags, raw shell find/grep commands, bare file-list dumps, or fake "Prepared 1 code run..." text in your reply.',
+        '5. CHOOSE THE RIGHT TOOL:',
+        '   - Explore code/files → search_files, list_dir, read_file (always read before editing).',
+        '   - Existing code/config → edit_file (surgical old_text → new_text patch). New/small files → write_file.',
+        '   - One-shot scripts/builds/tests → run_code. Long-running dev servers → start_server + read_server_logs.',
+        '   - Spreadsheets (.xlsx/.csv) → inspect_spreadsheet & edit_table (use real Excel formulas like =SUM, =AVERAGE, =IF).',
+        '   - Office docs → fill_docx_template (existing templates) or create_office_doc (docx/pptx/ics).',
+        '6. EVIDENCE-BACKED REPORTING: Never fabricate file contents, line numbers, command outputs, or URLs. Ground every finding and recommendation in real observed files.',
+      ]
+    : [
+        '1. GROUND IN EVIDENCE: Base your analysis strictly on the retrieved workspace evidence, open files, and conversation context. Never fabricate file contents, line numbers, or command outputs.',
+        '2. ANSWER COMPLETELY IN ONE RESPONSE: No native function tools are attached in this mode. Do NOT emit <tool_call> tags, do NOT ask to call read_file/search_files, do NOT print raw shell find/grep commands or bare file-list dumps, and NEVER stop after saying "Let me inspect X".',
+        '3. ACTIONABLE MARKDOWN + FENCED BLOCKS: Write your complete, structured Markdown answer directly. Only emit fenced ```file-actions, ```table-edits, or ```code-run JSON blocks when proposing concrete edits or executable scripts.',
+        '4. HONEST GAPS: If a specific file was not included in the retrieved evidence, state clearly which file path is missing and what you can already recommend from the evidence available.',
+      ];
 
   let toolingSection = '';
   if (useNativeTools) {
@@ -1912,7 +2131,7 @@ async function runDelegatedWorker(task, { workspace, fastModel, toolsCfg, mask =
       rawEvidence = parts.join('\n').slice(0, 14000);
       localSummary = `${res.results.length} matches across ${res.scanned} files`;
     } else if (task.type === 'file_read') {
-      const target = localFiles.resolveSafe(task.path || '', workspace);
+      const target = await localFiles.resolveExistingFile(task.path || '', workspace);
       const txt = await localFiles.readTextContent(target.abs, 14000);
       citations.push({ type: 'file', title: target.rel, path: target.rel });
       rawEvidence = `[File: ${target.rel}]\n${txt}`;
@@ -1975,14 +2194,17 @@ async function runDelegatedWorker(task, { workspace, fastModel, toolsCfg, mask =
       return { id, label: meta.label, role: meta.role, task: title, brief: emptyBrief, citations };
     }
 
-    // Compact structured tool results pass directly to Orchestrator without extra latency
-    const directPassTypes = new Set(['file_read', 'file_search', 'doc_kb', 'project_graph', 'git_inspect', 'system_info', 'calc_js', 'memory_recall']);
-    if (rawEvidence.length <= 2600 && directPassTypes.has(task.type)) {
+    // Compact structured local tool results pass directly to Orchestrator without redundant LLM distillation latency
+    const directPassTypes = new Set(['file_read', 'file_search', 'folder_audit', 'doc_kb', 'project_graph', 'git_inspect', 'system_info', 'calc_js', 'memory_recall']);
+    if (directPassTypes.has(task.type)) {
       const elapsedMs = Date.now() - startedAt;
+      const directBrief = rawEvidence.length <= 8500
+        ? rawEvidence
+        : formatHeadTail(rawEvidence, 5200, 2800);
       onEvent('worker_done', {
-        id, ok: true, elapsedMs, tokensPerSec: 0, summary: `${localSummary} (direct)`, brief: rawEvidence, citations,
+        id, ok: true, elapsedMs, tokensPerSec: 0, summary: `${localSummary} (direct)`, brief: directBrief, citations,
       });
-      return { id, label: meta.label, role: meta.role, task: title, brief: rawEvidence, citations, elapsedMs };
+      return { id, label: meta.label, role: meta.role, task: title, brief: directBrief, citations, elapsedMs };
     }
 
     // Heavy raw documents/web pages -> Fast worker distillation (~27 t/s)
@@ -2234,7 +2456,11 @@ async function runCoworkTurn({
     : '';
   const artifactHint = `When creating interactive dashboards, web apps, charts, diagrams, or visual UI mockups, output a complete self-contained fenced \`\`\`html, \`\`\`svg, \`\`\`jsx, or \`\`\`mermaid code block so mx-Cowork opens it automatically in the live Artifact Preview Canvas.`;
   const globalCustomInstr = cfg.customInstructions ? `User Custom Instructions:\n${cfg.customInstructions}` : '';
-  const supportsNativeTools = (m) => cfg.endpointType === 'openai' || /^(?:opencode-go\/|prov:)/i.test(String(m || ''));
+  const supportsNativeTools = (m) => (
+    cfg.endpointType === 'openai' ||
+    (cfg.endpointType === 'ollama' && !endpoint.modelRejectsNativeTools(m)) ||
+    /^(?:opencode-go\/|prov:)/i.test(String(m || ''))
+  );
   let workerModel = guardModel(cfg.agentModel || cfg.fastModel, 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning');
   // On remote OpenAI/OpenCode Go endpoints, never send local Ollama tags like "lfm3:latest" for workers
   if (cfg.endpointType === 'openai' && /:latest$/i.test(workerModel)) {
@@ -2515,7 +2741,7 @@ async function runCoworkTurn({
   }
 
   const allowedTypes = allowedTaskTypes(toolsCfg);
-  const trivial = /^(hi|hey|hello|hallo|moin|thanks|thank you|danke|ok|test)\b[\s!?.]*$/i.test(prompt.trim());
+  const trivial = /^(hi|hey|hello|hallo|moin|thanks|thank you|danke|ok|test|continue|go on|keep going|weiter|mach weiter)\b[\s!?.]*$/i.test(prompt.trim());
   let plan = null;
 
   if (isHarness || trivial || !allowedTypes.length) {
@@ -2535,6 +2761,7 @@ Return ONLY valid JSON:
 Rules:
 - Set "direct": true and "tasks": [] ONLY if no tools/files/web/git/graph/system inspection are needed.
 - Max 3 tasks. Use ONLY enabled task types.
+- NEVER guess a "file_read" path! Only use "file_read" for exact paths explicitly listed in Top-level items, Currently open file, or Pinned files. For any other file or topic (e.g. searching for USB, auth, config), use "file_search" instead.
 - Use "project_graph" for project mapping/architecture/dependencies, "git_inspect" for git status/commits/diffs, "system_info" for OS/hardware/installed runtimes, "calc_js" for exact math/data computation, "web_fetch" when a URL is provided, "memory_recall" for saved user notes.`;
 
     const plannerPrompt = [
@@ -2751,11 +2978,14 @@ Rules:
 
   // Guard against reasoning-only cutoffs OR premature narration-only stops in Copilot synthesis
   if (isPrematureIntentStop(finalRes.content, finalRes.toolCalls) && !signal?.aborted) {
-    onEvent('phase', { phase: 'synthesizing', label: 'Executing planned action…' });
+    onEvent('phase', { phase: 'synthesizing', label: 'Completing response…' });
     const thoughtHint = String(finalRes.thinking || '').trim().slice(0, 1200);
     const rawPartial = String(finalRes.content || '').trim();
-    const isFakePrepared = /^Prepared\s+\*{0,2}\d+\*{0,2}\s+(?:code run|file action|spreadsheet edit)/i.test(rawPartial);
-    const partialTxt = isFakePrepared ? '' : rawPartial;
+    const isFakeOrBroken = /^(?:Prepared\s+\*{0,2}\d+\*{0,2}\s+(?:code run|file action|spreadsheet edit)|\[Tool\s+)/i.test(rawPartial) || /<tool_call\b/i.test(rawPartial);
+    const partialTxt = isFakeOrBroken ? '' : rawPartial;
+    const actionInstruction = nativeTools.length
+      ? 'Call the needed tool (search_files / read_file / list_dir / edit_file / write_file / run_code) RIGHT NOW, or write your complete final Markdown answer directly.'
+      : 'No native function tools are attached. Write your complete, detailed final Markdown answer directly based on the retrieved evidence (do NOT emit <tool_call> tags or raw shell commands).';
     const recoverRes = await endpoint.chatCompletion({
       tier: 'smart',
       model: orchestratorModel,
@@ -2766,12 +2996,12 @@ Rules:
         {
           role: 'user',
           content: mask(
-            `${thoughtHint ? `Your internal plan was:\n${thoughtHint}\n\n` : ''}${isFakePrepared ? 'You wrote plain text "Prepared 1 code run..." instead of calling a tool.' : (partialTxt ? `You wrote "${partialTxt}" but stopped without calling any tool.` : 'You stopped after thinking without writing a visible answer or tool call.')} Call edit_file / write_file / file_action / edit_table / create_office_doc / run_code RIGHT NOW (do NOT write "Prepared 1 code run..." as plain text).`
+            `${thoughtHint ? `Your internal plan was:\n${thoughtHint}\n\n` : ''}${isFakeOrBroken ? 'You output malformed tool syntax instead of a valid answer.' : (partialTxt ? `You wrote "${partialTxt.slice(0, 260)}" and stopped prematurely.` : 'You stopped after thinking without writing a visible answer.')} ${actionInstruction}`
           ),
         },
       ],
       tools: nativeTools,
-      toolChoice: nativeTools.length ? 'required' : 'auto',
+      toolChoice: 'auto',
       think: 'off',
       priority: 'smart',
       signal,
@@ -2852,6 +3082,8 @@ module.exports = {
   buildNativeTools,
   buildHistoryMessages,
   extractSpecialBlocks,
+  extractInlineToolCalls,
+  isPrematureIntentStop,
   mergeNativeToolCalls,
   executeReadOnlyTool,
   READ_ONLY_TOOL_NAMES,

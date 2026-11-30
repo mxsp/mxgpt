@@ -92,6 +92,14 @@
       <div class="login-input" style="margin-bottom:10px">
         <input id="lpUrl" type="text" placeholder="https://api.openai.com/v1" />
       </div>
+      <div class="ollama-discover-box" id="lpOllamaDiscoverBox" hidden>
+        <div class="ollama-discover-head">
+          <span><b>LAN Ollama Autodiscovery</b></span>
+          <button type="button" class="btn tiny" id="lpDiscoverOllamaBtn">Scan LAN</button>
+        </div>
+        <div class="ollama-discover-status" id="lpOllamaDiscoverStatus">Click "Scan LAN" to find local &amp; network Ollama servers.</div>
+        <div class="ollama-discover-list" id="lpOllamaDiscoverList"></div>
+      </div>
       <div id="lpKeyWrap" style="margin-bottom:10px">
         <label for="lpKey">API Key</label>
         <div class="login-input">
@@ -858,6 +866,15 @@
         <div class="field" id="apiKeyField" hidden>
           <span>API Key</span>
           <input type="password" id="setApiKey" placeholder="sk-... (stored locally on this machine)" />
+        </div>
+
+        <div class="ollama-discover-box" id="ollamaDiscoverBox" hidden>
+          <div class="ollama-discover-head">
+            <span><b>Local Network Ollama Autodiscovery</b> — scan localhost &amp; LAN (port 11434)</span>
+            <button type="button" class="btn tiny" id="discoverOllamaBtn">Scan LAN</button>
+          </div>
+          <div class="ollama-discover-status" id="ollamaDiscoverStatus">Click "Scan LAN" to discover Ollama servers on your local network.</div>
+          <div class="ollama-discover-list" id="ollamaDiscoverList"></div>
         </div>
 
         <div class="row-gap">

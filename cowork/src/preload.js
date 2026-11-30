@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('cowork', {
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (patch) => ipcRenderer.invoke('settings:save', patch),
   testEndpoint: (cfg) => ipcRenderer.invoke('endpoint:test', cfg),
+  discoverOllama: (opts) => ipcRenderer.invoke('ollama:discover', opts || {}),
   login: (creds) => ipcRenderer.invoke('auth:login', creds),
   logout: () => ipcRenderer.invoke('auth:logout'),
   getProviderPresets: () => ipcRenderer.invoke('providers:presets'),

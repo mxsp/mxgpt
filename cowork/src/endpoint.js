@@ -489,6 +489,7 @@ async function chatCompletion({
       systemPrompt,
       messages,
       images: cleanImages,
+      tools,
       think,
       priority: effectivePriority,
       signal,
@@ -751,6 +752,7 @@ async function chatViaOpenAI(cfg, { model, systemPrompt, messages, images = [], 
   let promptTokens = 0;
   let evalTokens = 0;
   let chunks = 0;
+  let doneReason = 'stop';
 
   const handleLine = (line) => {
     const trimmed = line.trim();
@@ -761,6 +763,9 @@ async function chatViaOpenAI(cfg, { model, systemPrompt, messages, images = [], 
     try { obj = JSON.parse(payload); } catch { return; }
     if (obj.error) {
       throw new Error(obj.error.message || JSON.stringify(obj.error));
+    }
+    if (obj.choices?.[0]?.finish_reason) {
+      doneReason = String(obj.choices[0].finish_reason);
     }
     const delta = obj.choices?.[0]?.delta || obj.choices?.[0]?.message || {};
     const rDelta = delta.reasoning_content || delta.reasoning || delta.thinking || '';
@@ -818,6 +823,7 @@ async function chatViaOpenAI(cfg, { model, systemPrompt, messages, images = [], 
     content: content.trim(),
     thinking: thinking.trim(),
     toolCalls,
+    doneReason,
     model,
     elapsedMs,
     usage: { promptTokens, evalTokens: estTokens, tokensPerSec },
@@ -941,16 +947,126 @@ async function chatViaAnthropic(cfg, { model, systemPrompt, messages, images = [
   };
 }
 
-async function chatViaOllama(cfg, { model, systemPrompt, messages, images = [], think, priority, signal, onEvent }) {
+const OLLAMA_NO_TOOLS_MODELS = new Set();
+
+function modelRejectsNativeTools(model) {
+  return OLLAMA_NO_TOOLS_MODELS.has(String(model || '').trim().toLowerCase());
+}
+
+function createThinkSplitter(onChunk) {
+  const OPEN = '<think>';
+  const CLOSE = '</think>';
+  let inThink = false;
+  let pending = '';
+  let trimAfterClose = false;
+
+  const emit = (type, text) => {
+    if (!text) return;
+    if (type === 'text' && trimAfterClose) {
+      text = text.replace(/^\s+/, '');
+      if (!text) return;
+      trimAfterClose = false;
+    }
+    onChunk(type, text);
+  };
+
+  function partialSuffixLen(str, tag) {
+    const max = Math.min(str.length, tag.length - 1);
+    for (let len = max; len > 0; len--) {
+      if (str.endsWith(tag.slice(0, len))) return len;
+    }
+    return 0;
+  }
+
+  return {
+    push(chunk) {
+      if (!chunk) return;
+      pending += chunk;
+      while (pending.length) {
+        if (!inThink) {
+          const idx = pending.indexOf(OPEN);
+          if (idx >= 0) {
+            if (idx > 0) emit('text', pending.slice(0, idx));
+            pending = pending.slice(idx + OPEN.length);
+            inThink = true;
+            continue;
+          }
+          const keep = partialSuffixLen(pending, OPEN);
+          const safe = pending.slice(0, pending.length - keep);
+          if (safe) emit('text', safe);
+          pending = pending.slice(pending.length - keep);
+          return;
+        }
+        const closeIdx = pending.indexOf(CLOSE);
+        if (closeIdx >= 0) {
+          if (closeIdx > 0) emit('thinking', pending.slice(0, closeIdx));
+          pending = pending.slice(closeIdx + CLOSE.length);
+          inThink = false;
+          trimAfterClose = true;
+          continue;
+        }
+        const keep = partialSuffixLen(pending, CLOSE);
+        const safe = pending.slice(0, pending.length - keep);
+        if (safe) emit('thinking', safe);
+        pending = pending.slice(pending.length - keep);
+        return;
+      }
+    },
+    flush() {
+      if (!pending) return;
+      emit(inThink ? 'thinking' : 'text', pending);
+      pending = '';
+    },
+  };
+}
+
+function buildOllamaMessages(systemPrompt, messages, images = []) {
   const fullMsgs = [];
   if (systemPrompt) fullMsgs.push({ role: 'system', content: systemPrompt });
   messages.forEach((m, idx) => {
-    const item = { role: m.role, content: String(m.content || '') };
-    if (idx === messages.length - 1 && m.role === 'user' && images.length > 0) {
+    if (!m) return;
+    if (m.role === 'tool') {
+      fullMsgs.push({
+        role: 'tool',
+        content: String(m.content || '(done)'),
+      });
+      return;
+    }
+    if (m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length) {
+      const ollamaCalls = m.tool_calls
+        .filter((tc) => tc && tc.function && tc.function.name)
+        .map((tc) => ({
+          function: {
+            name: String(tc.function.name),
+            arguments: typeof tc.function.arguments === 'string'
+              ? safeParseToolArgs(tc.function.arguments)
+              : (tc.function.arguments && typeof tc.function.arguments === 'object' ? tc.function.arguments : {}),
+          },
+        }));
+      if (ollamaCalls.length) {
+        fullMsgs.push({
+          role: 'assistant',
+          content: String(m.content || ''),
+          tool_calls: ollamaCalls,
+        });
+        return;
+      }
+    }
+    const item = { role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '') };
+    if (idx === messages.length - 1 && item.role === 'user' && images.length > 0) {
       item.images = images.map((im) => im.data);
     }
     fullMsgs.push(item);
   });
+  return fullMsgs;
+}
+
+async function chatViaOllama(cfg, { model, systemPrompt, messages, images = [], tools = [], think, priority, signal, onEvent }) {
+  const modelKey = String(model || '').trim().toLowerCase();
+  const useTools = Array.isArray(tools) && tools.length > 0 && !OLLAMA_NO_TOOLS_MODELS.has(modelKey);
+  const fullMsgs = useTools
+    ? buildOllamaMessages(systemPrompt, messages, images)
+    : flattenToolMessages(buildOllamaMessages(systemPrompt, messages, images));
 
   const body = {
     model,
@@ -960,24 +1076,61 @@ async function chatViaOllama(cfg, { model, systemPrompt, messages, images = [], 
     think: resolveInklingThink(model, think),
     options: {
       num_ctx: 32768,
-      num_thread: 20,
+      num_predict: 8192,
       temperature: 0.4,
     },
   };
+  if (useTools) {
+    body.tools = tools;
+  }
 
-  const t0 = Date.now();
-  const res = await fetch(`${cfg.endpointUrl}/api/chat`, {
+  const headers = {
+    'content-type': 'application/json',
+    'user-agent': USER_AGENT,
+    'x-mx-queue-events': '1',
+    'x-mx-user': cfg.username || 'cowork',
+    'x-mx-priority': priority,
+  };
+
+  const doPost = (payload) => fetch(`${cfg.endpointUrl}/api/chat`, {
     method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'user-agent': USER_AGENT,
-      'x-mx-queue-events': '1',
-      'x-mx-user': cfg.username || 'cowork',
-      'x-mx-priority': priority,
-    },
-    body: JSON.stringify(body),
+    headers,
+    body: JSON.stringify(payload),
     signal,
   });
+
+  const t0 = Date.now();
+  let res = await doPost(body);
+  if (!res.ok && (res.status === 400 || res.status === 422)) {
+    const errTxt = (await res.text().catch(() => '')).slice(0, 400);
+    const retryBody = { ...body };
+    let shouldRetry = false;
+    if (/does not support tools|tool/i.test(errTxt) && retryBody.tools) {
+      OLLAMA_NO_TOOLS_MODELS.add(modelKey);
+      delete retryBody.tools;
+      retryBody.messages = flattenToolMessages(retryBody.messages);
+      shouldRetry = true;
+    }
+    if (/think/i.test(errTxt) && retryBody.think !== undefined) {
+      if (typeof retryBody.think === 'string') retryBody.think = true;
+      else delete retryBody.think;
+      shouldRetry = true;
+    }
+    if (shouldRetry) {
+      res = await doPost(retryBody);
+      if (!res.ok && (res.status === 400 || res.status === 422) && retryBody.think !== undefined) {
+        const errTxt2 = (await res.text().catch(() => '')).slice(0, 400);
+        if (/think/i.test(errTxt2)) {
+          delete retryBody.think;
+          res = await doPost(retryBody);
+        } else {
+          throw new Error(`Ollama HTTP ${res.status}: ${errTxt2}`);
+        }
+      }
+    } else {
+      throw new Error(`Ollama HTTP ${res.status}: ${errTxt}`);
+    }
+  }
   if (!res.ok) {
     const errTxt = (await res.text().catch(() => '')).slice(0, 300);
     throw new Error(`Ollama HTTP ${res.status}: ${errTxt}`);
@@ -988,9 +1141,21 @@ async function chatViaOllama(cfg, { model, systemPrompt, messages, images = [], 
   let buf = '';
   let content = '';
   let thinking = '';
+  const rawToolCalls = [];
   let evalTokens = 0;
   let promptTokens = 0;
   let tokensPerSec = 0;
+  let doneReason = 'stop';
+
+  const splitter = createThinkSplitter((type, delta) => {
+    if (type === 'thinking') {
+      thinking += delta;
+      onEvent?.({ type: 'thinking', delta });
+    } else {
+      content += delta;
+      onEvent?.({ type: 'text', delta });
+    }
+  });
 
   const processLine = (line) => {
     if (!line.trim()) return;
@@ -1007,10 +1172,25 @@ async function chatViaOllama(cfg, { model, systemPrompt, messages, images = [], 
       onEvent?.({ type: 'thinking', delta: msg.thinking });
     }
     if (msg.content) {
-      content += msg.content;
-      onEvent?.({ type: 'text', delta: msg.content });
+      splitter.push(msg.content);
+    }
+    if (Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
+      for (const tc of msg.tool_calls) {
+        const fnName = tc?.function?.name || tc?.name || '';
+        if (!fnName) continue;
+        const rawArgs = tc?.function?.arguments ?? tc?.arguments ?? {};
+        const args = typeof rawArgs === 'string'
+          ? safeParseToolArgs(rawArgs)
+          : (rawArgs && typeof rawArgs === 'object' ? rawArgs : {});
+        rawToolCalls.push({
+          id: tc.id || `tc_ol_${Date.now().toString(36)}_${rawToolCalls.length}`,
+          name: String(fnName),
+          args,
+        });
+      }
     }
     if (obj.done) {
+      if (obj.done_reason) doneReason = String(obj.done_reason);
       evalTokens = obj.eval_count || 0;
       promptTokens = obj.prompt_eval_count || 0;
       const dur = (obj.eval_duration || 0) / 1e9;
@@ -1029,10 +1209,13 @@ async function chatViaOllama(cfg, { model, systemPrompt, messages, images = [], 
     }
   }
   if (buf.trim()) processLine(buf);
+  splitter.flush();
 
   return {
     content: content.trim(),
     thinking: thinking.trim(),
+    toolCalls: rawToolCalls,
+    doneReason,
     model,
     elapsedMs: Date.now() - t0,
     usage: { promptTokens, evalTokens, tokensPerSec },
@@ -1088,6 +1271,7 @@ async function chatViaMxgptUnifiedProxy(cfg, { model, systemPrompt, messages, im
   const rawToolCalls = [];
   let promptTokens = 0;
   let evalTokens = 0;
+  let doneReason = 'stop';
 
   const processLine = (line) => {
     const t = line.trim();
@@ -1097,6 +1281,7 @@ async function chatViaMxgptUnifiedProxy(cfg, { model, systemPrompt, messages, im
     let obj;
     try { obj = JSON.parse(payload); } catch { return; }
     if (obj.error) throw new Error(obj.error.message || JSON.stringify(obj.error));
+    if (obj.choices?.[0]?.finish_reason) doneReason = String(obj.choices[0].finish_reason);
     const delta = obj.choices?.[0]?.delta || obj.choices?.[0]?.message || {};
     const r = delta.reasoning_content || delta.reasoning || delta.thinking || '';
     if (r) {
@@ -1149,6 +1334,7 @@ async function chatViaMxgptUnifiedProxy(cfg, { model, systemPrompt, messages, im
     content: content.trim(),
     thinking: thinking.trim(),
     toolCalls,
+    doneReason,
     model,
     elapsedMs,
     usage: { promptTokens, evalTokens: estTokens, tokensPerSec },
@@ -1474,4 +1660,5 @@ module.exports = {
   fetchAdminUsageCsv,
   fetchMyServerUsage,
   routeAutoMode,
+  modelRejectsNativeTools,
 };

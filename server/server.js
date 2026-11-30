@@ -1108,6 +1108,19 @@ async function route(req, res) {
     catch (e) { return json(res, 502, { error: e.message }); }
   }
 
+  // ---- Local network Ollama autodiscovery
+  if (pathname === '/api/ollama/discover' && method === 'GET') {
+    try {
+      const { discoverOllamaServers } = require('../cowork/src/ollama-discovery');
+      const port = Number(url.searchParams.get('port')) || 11434;
+      const scanLan = url.searchParams.get('lan') !== '0';
+      const result = await discoverOllamaServers({ port, scanLan, extraUrls: [config.OLLAMA_URL].filter(Boolean) });
+      return json(res, 200, result);
+    } catch (e) {
+      return json(res, 500, { error: e.message });
+    }
+  }
+
   // ---- Manual trigger to sync auto-fetch cloud providers (e.g. OpenCode Go)
   if (pathname === '/api/providers/sync' && method === 'POST') {
     try {

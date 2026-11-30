@@ -37,6 +37,7 @@ const automations = require('./automations');
 const mcpClient = require('./mcp-client');
 const skillsEngine = require('./skills-engine');
 const piAgent = require('./pi-agent');
+const ollamaDiscovery = require('./ollama-discovery');
 
 const ACTIVE_RUNS = new Map(); // chatId -> AbortController
 let mainWindow = null;
@@ -274,6 +275,20 @@ function registerIpc() {
 
   ipcMain.handle('endpoint:test', async (_, overrideCfg) => {
     return endpoint.testConnection(overrideCfg && Object.keys(overrideCfg).length ? overrideCfg : null);
+  });
+
+  ipcMain.handle('ollama:discover', async (_, opts = {}) => {
+    const saved = storage.getSettings();
+    const extraUrls = [];
+    if (saved.endpointType === 'ollama' && saved.endpointUrl) extraUrls.push(saved.endpointUrl);
+    for (const p of storage.listSavedProviders() || []) {
+      if (p?.endpointType === 'ollama' && p?.endpointUrl) extraUrls.push(p.endpointUrl);
+    }
+    return ollamaDiscovery.discoverOllamaServers({
+      port: Number(opts?.port) || 11434,
+      scanLan: opts?.scanLan !== false,
+      extraUrls,
+    });
   });
 
   ipcMain.handle('auth:login', async (_, creds) => {
