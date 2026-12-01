@@ -2,10 +2,10 @@
 
 /**
  * mx-Cowork 4-Mode Local Copilot Engine:
- *   - fast:      Direct Fast model (lfm3:latest)
- *   - smart:     Direct Smart model (inkling-2-mini:latest)
+ *   - fast:      Direct Fast model
+ *   - smart:     Direct Smart model
  *   - copilot:   Smart model orchestrates & synthesizes; delegates retrieval/tools to Fast workers
- *   - copilot_b: Copilot (B) using nemotron-3.5-lightning (configurable) as orchestrator + Fast workers
+ *   - copilot_b: Copilot (B) using the Fast model as orchestrator + Fast workers
  *
  * Strictly obeys per-tool Settings (Web Search, OS Files, Container, Knowledge Graph,
  * Git Inspector, System Info, JS Calculator, Persistent Memory Notes).
@@ -332,6 +332,10 @@ async function extractSpecialBlocks(markdown, toolsCfg, stdExecTarget = '') {
   };
 }
 
+// Side-effect-free inspection tools: safe to run concurrently and to memoize within one agentic loop.
+const PURE_READ_TOOL_NAMES = new Set([
+  'read_file', 'list_dir', 'search_files', 'git_inspect', 'inspect_spreadsheet', 'load_skill',
+]);
 const READ_ONLY_TOOL_NAMES = new Set([
   'read_file',
   'list_dir',
@@ -1139,6 +1143,10 @@ async function runAgenticToolLoop({
   let prematureRecoveries = 0;
   let lengthContinuations = 0;
   const failedSignatures = new Map();
+  // Memoize pure inspection results within this loop (invalidated after any mutating tool) so models
+  // that re-read the same file / re-run the same search don't pay another full tool round-trip.
+  const readCache = new Map();
+  let inspectOnlyRounds = 0;
   const executedBlocks = {
     fileActions: [],
     tableEdits: [],
@@ -1323,6 +1331,24 @@ async function runAgenticToolLoop({
       tool_calls: assistantToolCalls,
     });
 
+    const callSig = (tc) => {
+      const n = String(tc?.name || '').toLowerCase();
+      const a = maskDeep(tc?.args && typeof tc.args === 'object' ? tc.args : {}, unmask);
+      return `${n}:${JSON.stringify(a).slice(0, 400)}`;
+    };
+    // Run all side-effect-free inspection calls of this round concurrently (models often batch 3-6 reads).
+    const prefetched = new Map();
+    const pureCalls = calls.filter((tc) => PURE_READ_TOOL_NAMES.has(String(tc?.name || '').toLowerCase()) && !readCache.has(callSig(tc)));
+    if (pureCalls.length > 1) {
+      const outs = await Promise.all(pureCalls.map((tc) =>
+        executeReadOnlyTool(tc, { workspace, unmask, onEvent, onUiAction, onBrowserAction })
+          .catch((e) => `Tool error (${tc.name}): ${e.message}`)
+      ));
+      pureCalls.forEach((tc, idx) => prefetched.set(tc, outs[idx]));
+    }
+    const roundIsInspectOnly = calls.every((tc) => READ_ONLY_TOOL_NAMES.has(String(tc?.name || '').toLowerCase()));
+    inspectOnlyRounds = roundIsInspectOnly ? inspectOnlyRounds + 1 : 0;
+
     for (let i = 0; i < calls.length; i++) {
       if (signal?.aborted) break;
       const tc = calls[i];
@@ -1331,11 +1357,17 @@ async function runAgenticToolLoop({
       const sig = `${name}:${JSON.stringify(args).slice(0, 400)}`;
       let toolResultText = '';
       let didFail = false;
+      if (!READ_ONLY_TOOL_NAMES.has(name) && name !== 'save_memory' && name !== 'ask_user') readCache.clear();
 
       try {
-        if (READ_ONLY_TOOL_NAMES.has(name)) {
-          toolResultText = await executeReadOnlyTool(tc, { workspace, unmask, onEvent, onUiAction, onBrowserAction });
+        if (PURE_READ_TOOL_NAMES.has(name) && readCache.has(sig)) {
+          toolResultText = `[Same result as your earlier identical ${name} call — reuse it instead of calling again]\n${readCache.get(sig)}`;
+        } else if (READ_ONLY_TOOL_NAMES.has(name)) {
+          toolResultText = prefetched.has(tc)
+            ? prefetched.get(tc)
+            : await executeReadOnlyTool(tc, { workspace, unmask, onEvent, onUiAction, onBrowserAction });
           if (/^Tool error \(/i.test(toolResultText)) didFail = true;
+          else if (PURE_READ_TOOL_NAMES.has(name)) readCache.set(sig, toolResultText.slice(0, 12000));
         } else if (name === 'delegate_pi_coder' && toolsCfg.osFiles && toolsCfg.container) {
           try {
             const piRes = await piAgent.runPiCodingSubagent({
@@ -1558,6 +1590,10 @@ async function runAgenticToolLoop({
         if (prevFails >= 2) {
           toolResultText += `\n\n[LOOP GUARD: You already tried this exact ${name} call ${prevFails} times and it failed. Do NOT repeat the same call — inspect the file/logs with read_file/read_server_logs or take a different approach.]`;
         }
+      }
+
+      if (i === calls.length - 1 && inspectOnlyRounds >= 4) {
+        toolResultText += `\n\n[EFFICIENCY: ${inspectOnlyRounds} inspection-only rounds in a row. You likely have enough context — stop exploring and either make the change or write the final answer now.]`;
       }
 
       curMessages.push({
@@ -1894,7 +1930,8 @@ function buildSystemPrompt({
 
   const workflowProtocol = useNativeTools
     ? [
-        '1. INSPECT FIRST, NEVER GUESS: Before answering about or modifying existing files, inspect them with search_files, list_dir, read_file (exact line ranges), git_inspect, or inspect_spreadsheet. Always use relative workspace paths returned by tools — never guess unseen filenames.',
+        '0. TOOLS ONLY WHEN NEEDED: Greetings, general knowledge, explanations, writing, translation and anything already answerable from the conversation or context above → answer directly with NO tool calls. Use tools only when the task needs workspace files, live data, execution, or edits.',
+        '1. INSPECT BEFORE EDITING, EFFICIENTLY: Before answering about or modifying specific existing files, inspect them (search_files, list_dir, read_file with line ranges, git_inspect, inspect_spreadsheet). Batch independent reads into ONE round (multiple tool calls at once). Never re-read content already shown above. Use relative paths returned by tools — never guess unseen filenames.',
         '2. EXECUTE END-TO-END: Complete the full loop before stopping: Inspect → Analyze/Edit → Verify (syntax/tests/server check) → Report a clear, actionable final Markdown answer.',
         '3. SELF-HEAL ON ERRORS: If a tool returns an error (file not found, syntax check failed, test failed, #REF!, patch mismatch), diagnose from the output, adjust, and retry — never repeat an identical failing tool call.',
         '4. NEVER STALL OR LEAK RAW TOOL SYNTAX: Never stop after saying "Let me read X" or "I will inspect Y" — call the tool immediately. NEVER write raw <tool_call> tags, raw shell find/grep commands, bare file-list dumps, or fake "Prepared 1 code run..." text in your reply.',
@@ -2274,6 +2311,104 @@ Distill the raw source data into a tight, factual, high-signal bullet brief (max
   }
 }
 
+function isTrivialPrompt(prompt) {
+  return /^(hi|hey|hello|hallo|moin|servus|thanks|thank you|thx|danke|ok|okay|test|continue|go on|keep going|weiter|mach weiter|yes|no|ja|nein)\b[\s!?.]*$/i.test(String(prompt || '').trim());
+}
+
+function pickHeuristicTier(prompt, hasAttachments = false) {
+  const p = String(prompt || '').trim();
+  if (hasAttachments) return 'smart';
+  if (p.length > 280 || (p.match(/\n/g) || []).length >= 3) return 'smart';
+  if (/\b(architect|refactor|debug|implement|build|create|fix|analy[sz]e|compare|research|plan|strategy|design|spreadsheet|excel|xlsx|pptx|powerpoint|docx|contract|security|audit|sql|script|algorithm|optimize|migrate|deploy|test suite)\b/i.test(p)) {
+    return 'smart';
+  }
+  return 'fast';
+}
+
+/**
+ * Simple chat (v3.2.0): a single streamed completion with a minimal system prompt.
+ * No tools, no MCP discovery, no workspace/project context, no router or planner LLM calls —
+ * the fastest possible time-to-first-token on local Ollama models.
+ */
+async function runSimpleChatTurn({
+  cfg, mode, chatId, chatTitle, prompt, history, images, think, today, guardModel, mask, unmask, shield, signal, onEvent,
+}) {
+  const hasImages = Boolean(images && images.length);
+  const tier = mode === 'fast' || mode === 'copilot_b'
+    ? 'fast'
+    : (mode === 'smart' || mode === 'copilot' || mode === 'pacific')
+      ? 'smart'
+      : pickHeuristicTier(prompt, hasImages);
+  const model = tier === 'fast'
+    ? guardModel(cfg.fastModel, cfg.smartModel)
+    : guardModel(cfg.smartModel, cfg.fastModel);
+  const shortName = String(model || '').replace(/^prov:[^/]+\//i, '').replace(/:latest$/, '');
+  onEvent('phase', { phase: 'synthesizing', label: `Simple · ${shortName || tier}` });
+
+  const sys = [
+    `You are mx-Cowork, a helpful, precise assistant. Date: ${today}.`,
+    'This is a plain conversation: no tools, files, web or code execution are available. Answer directly in clear Markdown. If something needs live data or files, say so briefly.',
+    cfg.customInstructions ? `User Custom Instructions:\n${cfg.customInstructions}` : '',
+  ].filter(Boolean).join('\n\n');
+
+  const msgs = [
+    ...buildHistoryMessages(history, false, mask),
+    { role: 'user', content: mask(prompt) },
+  ];
+  if (shield && shield.summary().total > 0) onEvent('shield', shield.summary());
+
+  const res = await endpoint.chatCompletion({
+    tier,
+    model,
+    systemPrompt: mask(sys),
+    messages: msgs,
+    images,
+    tools: [],
+    think: tier === 'fast' ? 'off' : think,
+    priority: tier,
+    signal,
+    onEvent: (ev) => {
+      if (ev.type === 'queue') onEvent('queue', ev);
+      else if (ev.type === 'thinking') onEvent('thinking', { delta: ev.delta });
+      else if (ev.type === 'text') onEvent('text', { delta: ev.delta });
+    },
+  });
+
+  const content = unmask(res.content);
+  const thinking = unmask(res.thinking);
+  storage.recordUsage({
+    chatId,
+    chatTitle,
+    model: res.model || model,
+    role: 'main',
+    tier,
+    promptTokens: res.usage?.promptTokens || Math.round((sys.length + String(prompt).length) / 4),
+    evalTokens: res.usage?.evalTokens || Math.round(((content || '').length + (thinking || '').length) / 4),
+    elapsedMs: res.elapsedMs || 0,
+    tokensPerSec: res.usage?.tokensPerSec || 0,
+  });
+
+  return {
+    content,
+    thinking,
+    model: res.model || model,
+    mode,
+    usage: res.usage,
+    shieldSummary: shield ? shield.summary() : null,
+    plan: null,
+    workers: [],
+    sources: [],
+    fileActions: [],
+    tableEdits: [],
+    codeRuns: [],
+    savedNotes: [],
+    savedTasks: [],
+    interactivePrompts: [],
+    wasAutoSynthesized: false,
+    simple: true,
+  };
+}
+
 async function runCoworkTurn({
   mode = 'copilot', // 'fast' | 'smart' | 'copilot' | 'copilot_b'
   chatId = '',
@@ -2290,6 +2425,7 @@ async function runCoworkTurn({
   autoRunCode = undefined,
   chatScope = 'project', // 'quick' | 'project'
   isHarness = false,
+  simple = false, // v3.2.0: plain chat — no tools, context, planner or workers
   think = 'low',
   signal,
   onEvent,
@@ -2297,7 +2433,10 @@ async function runCoworkTurn({
   onUiAction,
   onBrowserAction,
 }) {
-  const cfg = storage.getSettings();
+  const cfg = await endpoint.ensureLocalModels();
+  if (cfg.endpointType === 'ollama' && !cfg.fastModel && !cfg.smartModel) {
+    throw new Error(`No Ollama model available at ${cfg.endpointUrl}. Start Ollama and pull a model (e.g. "ollama pull qwen3:4b"), then pick it in Settings → Models.`);
+  }
   if (cfg.localOllamaOnly && cfg.endpointType !== 'ollama') {
     throw new Error('Local-Only Ollama Mode is enabled in Settings → Company & MCP. Switch your provider to Direct Ollama (e.g. http://localhost:11434) or disable Local-Only Mode.');
   }
@@ -2328,13 +2467,38 @@ async function runCoworkTurn({
     }
     return clean;
   };
-  const activeProject = storage.getActiveProject();
+  // Quick chats never inherit the active project's workspace, rules, graph or files.
+  const activeProject = chatScope === 'quick' ? null : storage.getActiveProject();
   const workspace = activeProject?.path || localFiles.getWorkspace();
   const today = new Date().toISOString().slice(0, 10);
   const shieldOn = piiShieldOverride !== undefined ? Boolean(piiShieldOverride) : Boolean(cfg.piiShieldEnabled);
   const shield = shieldOn ? piiShield.createShieldContext(cfg.piiCustomTerms || '') : null;
   const mask = (txt) => (shield ? shield.redact(txt) : String(txt ?? ''));
   const unmask = (txt) => (shield ? shield.restore(txt) : String(txt ?? ''));
+
+  if (simple && !isHarness) {
+    return runSimpleChatTurn({
+      cfg, mode, chatId, chatTitle, prompt, history, images, think, today, guardModel, mask, unmask, shield, signal, onEvent,
+    });
+  }
+
+  const requestedModeEarly = mode || 'auto';
+  const trivialEarly = isTrivialPrompt(prompt);
+  // Kick off every independent pre-synthesis lookup concurrently — previously these ran strictly in series
+  // (vault → MCP discovery → router → blueprint → planner) and dominated time-to-first-token.
+  const vaultP = contextVault.buildCopilotVaultContext(prompt).catch(() => '');
+  const mcpP = mcpClient.discoverAllEnabledTools(chatScope === 'quick' ? '' : workspace)
+    .catch(() => ({ tools: [], metaByQualified: new Map(), servers: [] }));
+  const blueprintP = (toolsCfg.osFiles && chatScope === 'project')
+    ? localFiles.projectBlueprint(workspace).catch(() => null)
+    : Promise.resolve(null);
+  const routerP = (requestedModeEarly === 'auto' && !trivialEarly && !isHarness)
+    ? endpoint.routeAutoMode({
+        prompt,
+        hasAttachments: Boolean((images && images.length > 0) || (pinnedFiles && pinnedFiles.length > 0)),
+        signal,
+      }).catch(() => null)
+    : Promise.resolve(null);
 
   // Pull compact cached project Knowledge Graph, custom project instructions, and repo-native COWORK.md / .coworkrules
   let projectContextBlock = '';
@@ -2358,7 +2522,7 @@ async function runCoworkTurn({
         }
       }
     }
-    if (toolsCfg.osFiles) {
+    if (toolsCfg.osFiles && chatScope === 'project') {
       try {
         const wsRules = await localFiles.loadWorkspaceRules(workspace);
         if (wsRules) {
@@ -2374,7 +2538,7 @@ async function runCoworkTurn({
   if (toolsCfg.osFiles) {
     const viewParts = [];
     try {
-      const officeDocs = await localFiles.listOfficeFiles(workspace, 24);
+      const officeDocs = chatScope === 'project' ? await localFiles.listOfficeFiles(workspace, 24) : [];
       if (officeDocs.length) {
         viewParts.push('Office & Data Documents in Active Project:\n' + officeDocs.map((f) => `- ${f.relPath} (${f.ext.slice(1).toUpperCase()}, ${f.sizeLabel})`).join('\n'));
       }
@@ -2461,8 +2625,8 @@ async function runCoworkTurn({
     (cfg.endpointType === 'ollama' && !endpoint.modelRejectsNativeTools(m)) ||
     /^(?:opencode-go\/|prov:)/i.test(String(m || ''))
   );
-  let workerModel = guardModel(cfg.agentModel || cfg.fastModel, 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning');
-  // On remote OpenAI/OpenCode Go endpoints, never send local Ollama tags like "lfm3:latest" for workers
+  let workerModel = guardModel(cfg.agentModel || cfg.fastModel || cfg.smartModel, cfg.smartModel);
+  // On remote OpenAI/OpenCode Go endpoints, never send local Ollama tags like "model:latest" for workers
   if (cfg.endpointType === 'openai' && /:latest$/i.test(workerModel)) {
     const fallbackRemote = cfg.fastModel || cfg.smartModel;
     if (fallbackRemote && !/:latest$/i.test(fallbackRemote)) workerModel = fallbackRemote;
@@ -2475,17 +2639,17 @@ async function runCoworkTurn({
   if (cfg.companyName) companyParts.push(`Company: ${cfg.companyName}`);
   if (deptId !== 'general') companyParts.push(`Department Profile: ${deptProf.label} — ${deptProf.guidance}`);
   if (cfg.companyPolicy) companyParts.push(`Company Policy & Guardrails:\n${cfg.companyPolicy.slice(0, 3000)}`);
-  const vaultCtx = await contextVault.buildCopilotVaultContext(prompt).catch(() => '');
+  const vaultCtx = await vaultP;
   if (vaultCtx) companyParts.push(vaultCtx);
   const companyContextBlock = companyParts.length ? `[Company & Department Context]\n${companyParts.join('\n\n')}` : '';
   const skillsSummary = chatScope === 'quick' ? '' : skillsEngine.buildSkillsPromptSummary(workspace, deptId);
-  const mcpDiscovery = await mcpClient.discoverAllEnabledTools(chatScope === 'quick' ? '' : workspace).catch(() => ({ tools: [], metaByQualified: new Map(), servers: [] }));
+  const mcpDiscovery = await mcpP;
 
   // ---- Standalone direct Fast/Smart merged into unified Orchestrator (Auto | Fast | Smart | Pacific)
   if (false && (mode === 'fast' || mode === 'smart')) {
     const chosenModel = mode === 'fast'
-      ? guardModel(cfg.fastModel, 'lfm3:latest')
-      : guardModel(cfg.smartModel, 'inkling-2-mini:latest');
+      ? guardModel(cfg.fastModel || cfg.smartModel, cfg.smartModel)
+      : guardModel(cfg.smartModel || cfg.fastModel, cfg.fastModel);
     const useNativeTools = supportsNativeTools(chosenModel);
     const nativeTools = useNativeTools ? [...buildNativeTools(toolsCfg, resolvedExecTarget), ...(mcpDiscovery.tools || [])] : [];
     onEvent('phase', { phase: 'preparing', label: `${mode === 'fast' ? 'Fast' : 'Smart'} · ${chosenModel.replace(/:latest$/, '')}` });
@@ -2682,27 +2846,18 @@ async function runCoworkTurn({
     };
   }
 
-  // ---- Unified Orchestrator: AUTO, FAST (Nebius Test Lightning), SMART (Nebius Test Inkling), or PACIFIC COUNCIL
-  const pickAutoMode = (userPrompt) => {
-    const p = String(userPrompt || '').trim();
-    if ((images && images.length > 0) || (pinnedFiles && pinnedFiles.length > 0)) return 'smart';
-    if (p.length > 280 || (p.match(/\n/g) || []).length >= 3) return 'smart';
-    if (/\b(architect|refactor|debug|implement|build|create|fix|analy[sz]e|compare|research|plan|strategy|design|spreadsheet|excel|xlsx|pptx|powerpoint|docx|contract|security|audit|sql|script|algorithm|optimize|migrate|deploy|test suite)\b/i.test(p)) {
-      return 'smart';
-    }
-    return 'fast';
-  };
+  // ---- Unified Orchestrator: AUTO, FAST, SMART, or PACIFIC COUNCIL
+  const pickAutoMode = (userPrompt) => pickHeuristicTier(
+    userPrompt,
+    Boolean((images && images.length > 0) || (pinnedFiles && pinnedFiles.length > 0)),
+  );
   const requestedMode = mode || 'auto';
   const isPacific = requestedMode === 'pacific';
   let autoDecision = null;
   let autoPicked = null;
   if (requestedMode === 'auto') {
-    onEvent('phase', { phase: 'routing', label: 'Auto routing (System One)…' });
-    autoDecision = await endpoint.routeAutoMode({
-      prompt,
-      hasAttachments: Boolean((images && images.length > 0) || (pinnedFiles && pinnedFiles.length > 0)),
-      signal,
-    }).catch(() => null);
+    onEvent('phase', { phase: 'routing', label: 'Auto routing…' });
+    autoDecision = await routerP;
     autoPicked = autoDecision?.route || pickAutoMode(prompt);
   }
   const effectiveMode = isPacific
@@ -2710,8 +2865,8 @@ async function runCoworkTurn({
     : (autoPicked || (requestedMode === 'copilot_b' ? 'fast' : (requestedMode === 'copilot' ? 'smart' : requestedMode)));
   const isFastOrch = effectiveMode === 'fast';
   const orchestratorModel = isFastOrch
-    ? guardModel(cfg.fastModel, 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning')
-    : guardModel(cfg.smartModel, 'prov:nebius-eu-west2/thinkingmachines/Inkling-2-Small');
+    ? guardModel(cfg.fastModel || cfg.smartModel, cfg.smartModel)
+    : guardModel(cfg.smartModel || cfg.fastModel, cfg.fastModel);
   const shortOrchName = orchestratorModel.replace(/^prov:[^/]+\//i, '').replace(/:latest$/, '');
   const routerTag = autoDecision?.source === 'systemone'
     ? `Auto (${autoDecision.model} · ${Math.round((autoDecision.confidence || 0.8) * 100)}%)`
@@ -2725,27 +2880,38 @@ async function runCoworkTurn({
   if (autoPicked) {
     onEvent('phase', {
       phase: 'routing',
-      label: `${routerTag} → ${isFastOrch ? 'Fast (Lightning)' : 'Smart (Inkling)'}${autoDecision?.elapsedMs ? ` · ${autoDecision.elapsedMs}ms` : ''}`,
+      label: `${routerTag} → ${isFastOrch ? 'Fast' : 'Smart'}${autoDecision?.elapsedMs ? ` · ${autoDecision.elapsedMs}ms` : ''}`,
     });
   }
   onEvent('phase', { phase: 'planning', label: `${orchestratorLabel} planning…` });
 
   let wsSnapshot = '';
   let wsBlueprint = '';
-  if (toolsCfg.osFiles && chatScope === 'project') {
-    try {
-      const bp = await localFiles.projectBlueprint(workspace);
+  {
+    const bp = await blueprintP;
+    if (bp) {
       wsBlueprint = bp.text || '';
       wsSnapshot = (bp.treeLines || []).slice(0, 35).join(', ');
-    } catch {}
+    }
   }
 
   const allowedTypes = allowedTaskTypes(toolsCfg);
-  const trivial = /^(hi|hey|hello|hallo|moin|thanks|thank you|danke|ok|test|continue|go on|keep going|weiter|mach weiter)\b[\s!?.]*$/i.test(prompt.trim());
+  const trivial = trivialEarly;
+  const useNativeTools = supportsNativeTools(orchestratorModel);
   let plan = null;
 
   if (isHarness || trivial || !allowedTypes.length) {
     plan = { goal: isHarness ? 'Continue from execution result' : 'Direct response', direct: true, outputType: 'answer', tasks: [] };
+  } else if (useNativeTools && !isPacific) {
+    // Native-tool models retrieve exactly what they need inside the agentic loop. A separate planner LLM
+    // round-trip + pre-fetch workers here only duplicated those tool calls and delayed the first token.
+    plan = { goal: prompt.slice(0, 90), direct: true, outputType: 'answer', tasks: [], plannerSkipped: 'native-tools' };
+    if (toolsCfg.osFiles) {
+      for (const pf of (pinnedFiles || []).slice(0, 3)) {
+        plan.tasks.push({ type: 'file_read', path: pf, focus: prompt.slice(0, 140) });
+        plan.direct = false;
+      }
+    }
   } else {
     const plannerSys = `You are the Orchestrator of mx-Cowork (${orchestratorLabel}). Decide which local tools & fast workers to invoke before synthesizing your final answer.
 Enabled task types ONLY: ${allowedTypes.join(', ')}
@@ -2829,16 +2995,16 @@ Rules:
 
   if (plan.tasks.length) {
     onEvent('phase', { phase: 'delegating', label: `Running ${plan.tasks.length} tool/worker task${plan.tasks.length > 1 ? 's' : ''}…` });
-    for (const t of plan.tasks) {
-      if (signal?.aborted) break;
-      const r = await runDelegatedWorker({ ...t, _chatId: chatId, _chatTitle: chatTitle }, {
-        workspace,
-        fastModel: workerModel,
-        toolsCfg,
-        mask,
-        signal,
-        onEvent,
-      });
+    const results = await Promise.all(plan.tasks.map((t) => runDelegatedWorker({ ...t, _chatId: chatId, _chatTitle: chatTitle }, {
+      workspace,
+      fastModel: workerModel,
+      toolsCfg,
+      mask,
+      signal,
+      onEvent,
+    }).catch((e) => { if (signal?.aborted) throw e; return null; })));
+    for (const r of results) {
+      if (!r) continue;
       workerResults.push(r);
       for (const c of r.citations || []) {
         const k = c.url || c.path || c.title;
@@ -2879,7 +3045,6 @@ Rules:
 
   // Stage 3: Orchestrator / Pacific Chief synthesizes & executes closed-loop plan
   onEvent('phase', { phase: 'synthesizing', label: isPacific ? `${orchestratorLabel} executing winning mandate…` : `${orchestratorLabel} synthesizing…` });
-  const useNativeTools = supportsNativeTools(orchestratorModel);
   const nativeTools = useNativeTools ? [...buildNativeTools(toolsCfg, resolvedExecTarget), ...(mcpDiscovery.tools || [])] : [];
 
   const synthSys = buildSystemPrompt({

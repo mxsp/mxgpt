@@ -190,6 +190,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
+          # Tag the exact commit that was built (matters for manual workflow_dispatch runs from a branch)
+          target_commitish: ${{ github.sha }}
           generate_release_notes: true
           files: |
             release-bundle/*.AppImage

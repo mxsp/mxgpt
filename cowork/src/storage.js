@@ -42,16 +42,17 @@ function defaultWorkspace() {
 }
 
 const DEFAULT_SETTINGS = {
-  endpointType: 'mxgpt', // 'mxgpt' | 'ollama' | 'openai' | 'anthropic'
-  providerPreset: 'mxgpt',
-  endpointUrl: 'https://max.fyreflysystems.de',
+  // Local-first (v3.2.0): a fresh install talks to a local Ollama server; models are auto-detected on first connect.
+  endpointType: 'ollama', // 'ollama' | 'openai' | 'anthropic' | 'mxgpt'
+  providerPreset: 'ollama',
+  endpointUrl: 'http://127.0.0.1:11434',
   username: '',
   password: '',
   apiKey: '',
-  fastModel: 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning',
-  smartModel: 'prov:nebius-eu-west2/thinkingmachines/Inkling-2-Small',
-  agentModel: 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning',
-  graphMapperModel: 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning',
+  fastModel: '',
+  smartModel: '',
+  agentModel: '',
+  graphMapperModel: '',
   customInstructions: '',
   defaultMode: 'auto', // 'auto' | 'fast' | 'smart' | 'pacific'
   think: 'low', // 'off' | 'low' | 'medium' | 'high'
@@ -101,6 +102,7 @@ const DEFAULT_SETTINGS = {
   mcpServers: [],
   disabledSkills: [],
   sidebarScope: 'projects', // 'quick' | 'projects'
+  simpleChat: false, // v3.2.0: plain chat without tools/planning
   // Pi Coding Subagent configuration
   piAgentEngine: 'auto', // 'auto' | 'cli' | 'builtin'
   piCliPath: '',
@@ -125,9 +127,6 @@ function writeJson(file, data) {
 function getSettings() {
   const saved = readJson(SETTINGS_FILE, {});
   const merged = { ...DEFAULT_SETTINGS, ...saved };
-  if (merged.copilotBModel === 'gpt-oss:20b') {
-    merged.copilotBModel = 'nemotron-3.5-lightning';
-  }
   return merged;
 }
 
@@ -197,12 +196,16 @@ function saveChat(chat) {
   return chat;
 }
 
-function createChat({ title = 'New coworker session', mode = 'copilot', projectId = '' } = {}) {
+function createChat({ title = 'New coworker session', mode = 'copilot', projectId } = {}) {
+  // An explicit '' means "Quick Chat (no project)" — only fall back to the active project when projectId is omitted.
+  const pid = projectId === undefined || projectId === null
+    ? (getSettings().activeProjectId || '')
+    : String(projectId);
   return saveChat({
     id: newId('chat'),
     title,
     mode,
-    projectId: projectId || getSettings().activeProjectId || '',
+    projectId: pid,
     created: Date.now(),
     updated: Date.now(),
     messages: [],
@@ -710,7 +713,7 @@ function getUsageLimitsStatus(accountKey = null) {
 
   const overboost = Boolean(cfg.overboostEnabled);
 
-  // Token usage limits removed — all tiers are unlimited (Overboost unlocks FyreFly Go models)
+  // Token usage limits removed — all tiers are unlimited (Overboost unlocks Go models)
   return {
     account: activeAccount,
     overboost,

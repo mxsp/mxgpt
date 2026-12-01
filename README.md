@@ -35,19 +35,19 @@ flowchart LR
 
 ### Option 1: Native Desktop Coworker App (Linux & Windows — Zero WebUI)
 
-Download the native Electron desktop application directly from **[GitHub Releases](https://github.com/mxsp/mxgpt/releases)** — styled identically to the `mx-GPT` web workspace, with built-in login (`https://max.fyreflysystems.de` default), multi-provider switching, local OS file navigation & live editing, and a built-in GitHub Release updater:
+Download the native Electron desktop application directly from **[GitHub Releases](https://github.com/mxsp/mxgpt/releases)** — styled identically to the `mx-GPT` web workspace, local-first (Direct Ollama by default, with LAN autodiscovery), multi-provider switching, local OS file navigation & live editing, and a built-in GitHub Release updater:
 
-- **Windows:** Extract `mx-Cowork-3.1.0-win-x64.zip` and double-click `mx-Cowork.exe`.
+- **Windows:** Extract `mx-Cowork-3.2.0-win-x64.zip` and double-click `mx-Cowork.exe`.
 - **Linux (AppImage — supports automatic in-app update & restart):**
   ```bash
-  chmod +x mx-Cowork-3.1.0.AppImage
-  ./mx-Cowork-3.1.0.AppImage
+  chmod +x mx-Cowork-3.2.0.AppImage
+  ./mx-Cowork-3.2.0.AppImage
   ```
 - **Linux (Debian / Ubuntu / Kali `.deb`):**
   ```bash
-  sudo apt install ./mx-cowork_3.1.0_amd64.deb
+  sudo apt install ./mx-cowork_3.2.0_amd64.deb
   ```
-- On launch, sign in to **`https://max.fyreflysystems.de`** (default) or switch to **Other Provider** (**OpenCode Go**, OpenAI, Anthropic, OpenRouter, Groq, Google Gemini, Mistral, Direct Ollama, LM Studio, or any OpenAI-compatible API).
+- On first launch, mx-Cowork connects to a **local Ollama** server (default, `http://127.0.0.1:11434`, LAN autodiscovery, installed models auto-detected) — or switch to a self-hosted **mx-GPT Server**, OpenCode Go, OpenAI, Anthropic, OpenRouter, Groq, Google Gemini, Mistral, LM Studio, or any OpenAI-compatible API.
 
 ### Option 2: CLI One-Time Setup Script (Linux / macOS / Windows)
 
@@ -111,7 +111,7 @@ Produces `dist/mx-cowork-linux-x64.tar.gz`, `dist/mx-cowork-windows-x64.zip`, `d
 - **Usage & Analytics (`/api/usage`)**: Per-user token and throughput tracking.
 
 ### mx-Cowork Native Desktop App (`cowork/`)
-- **Identical `mx-GPT` Visual Design + Native Login**: Warm parchment / charcoal UI matching `mx-GPT`, with a built-in login screen pre-configured for **`https://max.fyreflysystems.de`** and 1-click switching to **OpenAI**, **Anthropic**, **OpenRouter**, **Groq**, **Google Gemini**, **Mistral**, **Direct Ollama**, **LM Studio**, or any OpenAI-compatible endpoint.
+- **Identical `mx-GPT` Visual Design + Native Login**: Warm parchment / charcoal UI matching `mx-GPT`, local-first Ollama by default and 1-click switching to a self-hosted **mx-GPT Server**, **OpenAI**, **Anthropic**, **OpenRouter**, **Groq**, **Google Gemini**, **Mistral**, **Direct Ollama**, **LM Studio**, or any OpenAI-compatible endpoint.
 - **4 Execution Modes (`Fast` · `Smart` · `Copilot` · `Copilot (B)`)**: `Copilot` uses your Smart model (`inkling-2-mini`) as orchestrator + Fast workers; **`Copilot (B)`** uses **`nemotron-3.5-lightning`** (configurable) as orchestrator + Fast workers.
 - **Container Code Execution (`Docker` / `Podman`)**: Isolated ephemeral containers mounted at `/workspace` (`--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--network=none` default, RAM/CPU limits, live streaming output, 1-click Stop). Models propose approval-gated `code-run` cards in chat, or run Python / Node.js / Bash directly in the **Container** tab.
 - **Interactive Project Knowledge Graph**: Force-directed visual map of local files, folders, imports, Markdown links, external packages, and extracted symbols — with zoom/pan, node drag, search spotlight, type filters, fullscreen expand, clickable node inspector (`Edit`, `Pin`, `Ask Cowork`), and AI architectural summaries.

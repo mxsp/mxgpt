@@ -9,7 +9,7 @@ const S = {
   settings: null,
   providerPresets: [],
   availableModels: [],
-  selectedPreset: 'mxgpt',
+  selectedPreset: 'ollama',
   loginPreset: 'openai',
   assignModelTarget: 'fast',
   updateInfo: null,
@@ -34,6 +34,7 @@ const S = {
   panelTab: 'files',
   toolWebSearch: true,
   toolOsFiles: true,
+  simpleMode: false,
   containerEnabled: true,
   containerStatus: null,
   activeContainerRunId: null,
@@ -498,9 +499,9 @@ function updateGreeting() {
 
 function modeHintText(m) {
   const short = (v, fb) => String(v || fb).replace(/^prov:[^/]+\//i, '').replace(/:latest$/, '');
-  const fast = short(S.settings?.fastModel, 'nvidia/Nemotron-3_5-Lightning');
-  const agent = short(S.settings?.agentModel || S.settings?.fastModel, 'lfm3');
-  const smart = short(S.settings?.smartModel, 'thinkingmachines/Inkling-2-Small');
+  const fast = short(S.settings?.fastModel, 'Fast model');
+  const agent = short(S.settings?.agentModel || S.settings?.fastModel, 'Fast model');
+  const smart = short(S.settings?.smartModel, 'Smart model');
   if (m === 'auto') return `Auto: picks Fast (${fast}) or Smart (${smart}) orchestrator per task`;
   if (m === 'fast') return `Fast Orchestrator: ${fast} · ${agent} workers & all local tools`;
   if (m === 'pacific') return `Pacific Council: up to 6 arguing agents (1 vote) + Chief ${smart} (3 votes)`;
@@ -514,8 +515,8 @@ function getModelFieldForMode(m = S.mode) {
 
 function getActiveModelForMode(m = S.mode) {
   const s = S.settings || {};
-  if (m === 'fast' || m === 'copilot_b') return s.fastModel || 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning';
-  return s.smartModel || 'prov:nebius-eu-west2/thinkingmachines/Inkling-2-Small';
+  if (m === 'fast' || m === 'copilot_b') return s.fastModel || s.smartModel || '';
+  return s.smartModel || s.fastModel || '';
 }
 
 function isFyreFlyGoModel(m) {
@@ -534,16 +535,16 @@ function renderAvailableModelsDropdown() {
   const overboost = Boolean(S.settings?.overboostEnabled);
   const current = getActiveModelForMode(S.mode);
   const raw = Array.isArray(S.availableModels) ? S.availableModels : [];
-  // Strict gating: FyreFly Go models are ONLY available when Overboost is enabled
+  // Strict gating: Go models are ONLY available when Overboost is enabled
   const visible = overboost
     ? raw.filter((m) => isNebiusModel(m) || isLocalFyreFlyModel(m) || isFyreFlyGoModel(m))
     : raw.filter((m) => isNebiusModel(m) || isLocalFyreFlyModel(m));
 
   const inferRegionLabel = (m) => {
-    if (m.badge && !/FyreFly Go|FyreFlyL/i.test(m.badge)) return m.badge;
-    if (/eu-north1/i.test(m.providerId || m.name || m.region || '')) return 'FyreFly(eu-north1)';
-    if (/eu-west2/i.test(m.providerId || m.name || m.region || '')) return 'FyreFly(eu-west2)';
-    return m.cloud ? 'FyreFly Cloud' : 'FyreFlyL';
+    if (m.badge && !/^(?:Go|Local)$/i.test(m.badge)) return m.badge;
+    if (/eu-north1/i.test(m.providerId || m.name || m.region || '')) return 'eu-north1';
+    if (/eu-west2/i.test(m.providerId || m.name || m.region || '')) return 'eu-west2';
+    return m.cloud ? 'Cloud' : 'Local';
   };
   const inferTierBadge = (m) => {
     if (m.tierBadge) return m.tierBadge;
@@ -553,7 +554,7 @@ function renderAvailableModelsDropdown() {
   };
 
   const formatOptLabel = (m) => {
-    const baseBadge = isFyreFlyGoModel(m) ? 'FyreFly Go' : (isLocalFyreFlyModel(m) ? 'FyreFlyL' : inferRegionLabel(m));
+    const baseBadge = isFyreFlyGoModel(m) ? 'Go' : (isLocalFyreFlyModel(m) ? 'Local' : inferRegionLabel(m));
     const tier = inferTierBadge(m);
     const tag = tier ? `${baseBadge} · ${tier}` : baseBadge;
     const short = (m.displayName || m.name)
@@ -584,28 +585,28 @@ function renderAvailableModelsDropdown() {
     }
   };
 
-  // Focus on FyreFly non-Go models first: Secure Dedicated -> Cloud Test -> Local FyreFlyL -> (Overboost-only FyreFly Go)
+  // Order: Secure Dedicated -> Cloud Test -> Local -> (Overboost-only Go)
   if (secureModels.length) {
     const g = document.createElement('optgroup');
-    g.label = '★ FyreFly Secure (Dedicated)';
+    g.label = '★ Secure (Dedicated)';
     addOptions(g, secureModels);
     sel.appendChild(g);
   }
   if (testModels.length) {
     const g = document.createElement('optgroup');
-    g.label = 'FyreFly Cloud (Test)';
+    g.label = 'Cloud (Test)';
     addOptions(g, testModels);
     sel.appendChild(g);
   }
   if (localModels.length) {
     const g = document.createElement('optgroup');
-    g.label = 'FyreFlyL · Local Models';
+    g.label = 'Local Models';
     addOptions(g, localModels);
     sel.appendChild(g);
   }
   if (goModels.length) {
     const g = document.createElement('optgroup');
-    g.label = '⚡ FyreFly Go (Overboost)';
+    g.label = '⚡ Go (Overboost)';
     addOptions(g, goModels);
     sel.appendChild(g);
   }
@@ -737,13 +738,14 @@ function isPasswordlessEmail(u) {
 
 function renderAccountUI() {
   const s = S.settings || {};
-  let host = 'max.fyreflysystems.de';
-  try { host = new URL(s.endpointUrl || 'https://max.fyreflysystems.de').host; } catch {}
+  let host = s.endpointType === 'ollama' ? 'Local Ollama' : 'Provider';
+  try { if (s.endpointUrl) host = new URL(s.endpointUrl).host; } catch {}
+  if (s.endpointType === 'ollama' && /^(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(host)) host = 'Local Ollama';
 
   const preset = S.providerPresets.find((p) => p.id === s.providerPreset);
   const displayName = s.endpointType === 'mxgpt'
     ? (s.username ? (s.username.includes('@') ? s.username : `User ${s.username}`) : 'mx-GPT')
-    : (preset?.label || s.endpointType || 'Provider');
+    : (s.endpointType === 'ollama' ? 'Local' : (preset?.label || s.endpointType || 'Provider'));
 
   $('#userName').textContent = displayName;
   $('#userAvatar').textContent = (displayName[0] || 'M').toUpperCase();
@@ -756,8 +758,8 @@ function renderAccountUI() {
   wireAccountSettingsOnce();
   if ($('#accSetDisplayName')) {
     $('#accSetDisplayName').textContent = s.username || 'Not signed in';
-    $('#accSetAvatar').textContent = ((s.username || 'F')[0] || 'F').toUpperCase();
-    $('#accSetEndpointNote').textContent = s.endpointUrl || 'https://max.fyreflysystems.de';
+    $('#accSetAvatar').textContent = ((s.username || 'G')[0] || 'G').toUpperCase();
+    $('#accSetEndpointNote').textContent = s.endpointType === 'mxgpt' ? (s.endpointUrl || '') : 'Local mode — no account needed';
     const badge = $('#accSetBadge');
     if (badge) {
       if (isPasswordlessEmail(s.username)) badge.textContent = 'Passwordless · 24/7';
@@ -765,7 +767,7 @@ function renderAccountUI() {
       else badge.textContent = 'Guest';
     }
     if ($('#accSetEmail') && !$('#accSetEmail').matches(':focus')) $('#accSetEmail').value = s.username || '';
-    if ($('#accSetEndpoint') && !$('#accSetEndpoint').matches(':focus')) $('#accSetEndpoint').value = s.endpointUrl || 'https://max.fyreflysystems.de';
+    if ($('#accSetEndpoint') && !$('#accSetEndpoint').matches(':focus')) $('#accSetEndpoint').value = s.endpointType === 'mxgpt' ? (s.endpointUrl || '') : '';
   }
 }
 
@@ -775,11 +777,12 @@ function wireAccountSettingsOnce() {
   $('#accSignInBtn')?.addEventListener('click', async () => {
     const email = ($('#accSetEmail')?.value || '').trim();
     const password = $('#accSetPassword')?.value || '';
-    const endpointUrl = ($('#accSetEndpoint')?.value || 'https://max.fyreflysystems.de').trim().replace(/\/+$/, '');
+    const endpointUrl = ($('#accSetEndpoint')?.value || '').trim().replace(/\/+$/, '');
     const st = $('#accSetStatus');
+    if (!endpointUrl) { if (st) st.textContent = 'Enter your mx-GPT server URL.'; return; }
     if (!email) { if (st) st.textContent = 'Enter your email or username.'; return; }
     if (!password && !isPasswordlessEmail(email)) {
-      if (st) st.textContent = 'Password required (passwordless login is only enabled for @grimm.durag.com).';
+      if (st) st.textContent = 'Password required for this account.';
       return;
     }
     if (st) st.textContent = 'Signing in & verifying connection…';
@@ -810,7 +813,8 @@ function wireAccountSettingsOnce() {
 function shouldShowLogin() {
   const s = S.settings || {};
   if (s.signedIn) return false;
-  if (s.endpointType === 'ollama') return false;
+  // Local-first: a fresh install (Ollama, no models chosen yet) lands on the Ollama login with LAN autodiscovery.
+  if (s.endpointType === 'ollama') return !(s.fastModel || s.smartModel);
   if (s.endpointType === 'mxgpt' && s.username && (s.hasPassword || /^[^@\s]+@grimm\.durag\.com$/i.test(String(s.username).trim()))) return false;
   if ((s.endpointType === 'openai' || s.endpointType === 'anthropic') && s.hasApiKey) return false;
   return true;
@@ -818,17 +822,14 @@ function shouldShowLogin() {
 
 function showLoginScreen() {
   const s = S.settings || {};
-  $('#loginUrl').value = s.endpointUrl && s.endpointType === 'mxgpt'
-    ? s.endpointUrl
-    : 'https://max.fyreflysystems.de';
+  $('#loginUrl').value = s.endpointUrl && s.endpointType === 'mxgpt' ? s.endpointUrl : '';
   $('#loginUser').value = s.username || '';
   $('#loginPw').value = '';
   $('#loginErr').textContent = '';
   $('#lpErr').textContent = '';
   renderLoginProviderChips();
-  selectLoginPreset(S.loginPreset || 'openai');
+  selectLoginPreset(S.loginPreset || 'ollama');
   $('#loginScreen').hidden = false;
-  setTimeout(() => $('#loginUser').focus(), 40);
 }
 
 function hideLoginScreen() {
@@ -848,8 +849,18 @@ function renderLoginProviderChips() {
   }
 }
 
+function pickLocalModels(models = []) {
+  const names = models.map((m) => String(m?.name || m || '')).filter((n) => n && !/embed/i.test(n));
+  const first = names[0] || '';
+  const sizeOf = (n) => { const m = n.match(/(\d+(?:\.\d+)?)\s*b\b/i); return m ? Number(m[1]) : NaN; };
+  const sized = names.filter((n) => Number.isFinite(sizeOf(n))).sort((a, b) => sizeOf(a) - sizeOf(b));
+  const fast = names.find((n) => /mini|flash|tiny|small|lite/i.test(n)) || sized[0] || first;
+  const smart = sized.length ? sized[sized.length - 1] : (names.find((n) => n !== fast) || first);
+  return { fast, smart };
+}
+
 function selectLoginPreset(id) {
-  const p = S.providerPresets.find((x) => x.id === id) || S.providerPresets[1];
+  const p = S.providerPresets.find((x) => x.id === id) || S.providerPresets.find((x) => x.id === 'ollama') || S.providerPresets[0];
   if (!p) return;
   S.loginPreset = p.id;
   $('#lpUrl').value = p.endpointUrl;
@@ -868,9 +879,7 @@ function selectLoginPreset(id) {
         onPick: (srv) => {
           $('#lpUrl').value = srv.url;
           if (srv.models?.length) {
-            const first = srv.models[0].name;
-            const smart = srv.models.find((m) => /14b|20b|24b|27b|30b|32b|70b|inkling|qwen|granite|deepseek|llama/i.test(m.name))?.name || first;
-            const fast = srv.models.find((m) => /3b|4b|7b|8b|9b|mini|flash|lightning|lfm/i.test(m.name))?.name || first;
+            const { fast, smart } = pickLocalModels(srv.models);
             $('#lpFast').value = fast;
             $('#lpSmart').value = smart;
           }
@@ -893,8 +902,8 @@ async function checkConnectionQuiet() {
       renderAvailableModelsDropdown();
     }
   } catch {
-    const t = S.settings?.endpointType || 'mxgpt';
-    $('#connLabel').textContent = t === 'mxgpt' ? 'Not signed in — click' : 'Provider offline';
+    const t = S.settings?.endpointType || 'ollama';
+    $('#connLabel').textContent = t === 'mxgpt' ? 'Not signed in — click' : (t === 'ollama' ? 'Ollama offline — start Ollama' : 'Provider offline');
     renderAvailableModelsDropdown();
   }
 }
@@ -915,7 +924,8 @@ async function boot() {
   S.projects = projData?.projects || [];
   S.activeProject = projData?.activeProject || null;
 
-  $('#appVersionBadge').textContent = `v${info.version || '3.0.1'}`;
+  $('#appVersionBadge').textContent = `v${info.version || '3.2.0'}`;
+  if ($('#aboutVersion')) $('#aboutVersion').textContent = `v${info.version || '3.2.0'}`;
   applyThemeUI(S.settings.theme || 'light');
   setMode(S.settings.defaultMode || 'copilot');
   setThink(S.settings.think || 'low');
@@ -927,6 +937,8 @@ async function boot() {
   $('#filesToggleBtn').classList.toggle('on', S.toolOsFiles);
   $('#containerToggleBtn').classList.toggle('on', S.containerEnabled);
   $('#shieldToggleBtn').classList.toggle('on', S.piiShield);
+  S.simpleMode = Boolean(S.settings.simpleChat);
+  renderSimpleToggle();
   $('#ctImage').value = S.settings.containerImage || 'python:3.12-slim';
   $('#ctNet').value = S.settings.containerNetwork || 'none';
   $('#ctMount').value = S.settings.containerMountMode || 'rw';
@@ -1042,6 +1054,16 @@ function getEffectiveAutoState() {
 function getEffectiveExecTarget() {
   const raw = S.activeProject?.codeExecutionTarget || S.settings?.codeExecutionTarget || 'container';
   return raw === 'host' ? 'host' : 'container';
+}
+
+function renderSimpleToggle() {
+  const btn = $('#simpleToggleBtn');
+  if (btn) {
+    btn.classList.toggle('on', Boolean(S.simpleMode));
+    btn.setAttribute('aria-pressed', S.simpleMode ? 'true' : 'false');
+  }
+  const grid = document.querySelector('.cm-tools-grid');
+  if (grid) grid.classList.toggle('simple-locked', Boolean(S.simpleMode));
 }
 
 function renderComposerMenuSummary() {
@@ -3115,7 +3137,9 @@ async function sendPrompt(overrideText = null, opts = {}) {
   const targetChatId = forceChatId || S.chat?.id || null;
   const targetProjectId = forceProjectId !== undefined
     ? forceProjectId
-    : (S.chat?.projectId !== undefined ? S.chat.projectId : (S.activeProject?.id || ''));
+    : (S.chat?.projectId !== undefined
+      ? S.chat.projectId
+      : (S.sidebarScope === 'quick' ? '' : (S.activeProject?.id || '')));
   const chosenMode = S.mode;
   const chosenThink = S.think;
   const shieldOn = S.piiShield;
@@ -3193,7 +3217,7 @@ async function sendPrompt(overrideText = null, opts = {}) {
     streamId,
     chatId: targetChatId,
     projectId: targetProjectId,
-    chatScope: targetProjectId ? 'project' : (S.sidebarScope === 'quick' ? 'quick' : 'project'),
+    chatScope: targetProjectId ? 'project' : 'quick',
     mode: chosenMode,
     think: chosenThink,
     prompt,
@@ -3205,6 +3229,7 @@ async function sendPrompt(overrideText = null, opts = {}) {
     autoRound: opts.autoRound || 0,
     isHarness: Boolean(opts.isHarness),
     harnessMeta: opts.harnessMeta || null,
+    simple: Boolean(S.simpleMode) && !opts.isHarness,
     toolOverrides: {
       toolWebSearch: S.toolWebSearch,
       toolOsFiles: S.toolOsFiles,
@@ -4667,8 +4692,7 @@ function pickDiscoveredOllamaInSettings(srv) {
     renderFetchedModels(srv.models);
     const names = new Set(srv.models.map((m) => m.name));
     const first = srv.models[0].name;
-    const smartPick = srv.models.find((m) => /14b|20b|24b|27b|30b|32b|70b|inkling|qwen|granite|deepseek|llama/i.test(m.name))?.name || first;
-    const fastPick = srv.models.find((m) => /3b|4b|7b|8b|9b|mini|flash|lightning|lfm/i.test(m.name))?.name || first;
+    const { fast: fastPick, smart: smartPick } = pickLocalModels(srv.models);
     if (!names.has($('#setFastModel').value)) $('#setFastModel').value = fastPick;
     if (!names.has($('#setSmartModel').value)) $('#setSmartModel').value = smartPick;
     if ($('#setAgentModel') && !names.has($('#setAgentModel').value)) $('#setAgentModel').value = fastPick;
@@ -4734,7 +4758,7 @@ function renderFetchedModels(models) {
     btn.type = 'button';
     btn.className = 'fm-pill';
     const bKind = isFyreFlyGoModel(m) ? 'go' : (m.badgeKind || (m.cloud ? 'region' : 'local'));
-    const bLabel = isFyreFlyGoModel(m) ? 'FyreFly Go' : (m.badge || (m.cloud ? 'FyreFly(eu-west2)' : 'FyreFlyL'));
+    const bLabel = isFyreFlyGoModel(m) ? 'Go' : (m.badge || (m.cloud ? 'Cloud' : 'Local'));
     const badgeHtml = `<span class="ff-badge ff-${esc(bKind)}">${esc(bLabel)}</span>`;
     const tierHtml = m.tierBadge ? `<span class="ff-badge ff-tier-${esc(m.tierBadge.toLowerCase())}">${esc(m.tierBadge)}</span>` : '';
     btn.innerHTML = `${badgeHtml}${tierHtml}<span>${esc(m.displayName || m.name)}</span>`;
@@ -4773,7 +4797,7 @@ async function loadSavedProviders() {
       return;
     }
     const curUrl = (S.settings?.endpointUrl || '').replace(/\/+$/, '');
-    const curType = S.settings?.endpointType || 'mxgpt';
+    const curType = S.settings?.endpointType || 'ollama';
 
     for (const p of S.savedProviders) {
       const isActive = curType === p.endpointType && curUrl === (p.endpointUrl || '').replace(/\/+$/, '');
@@ -5056,7 +5080,7 @@ async function renderAdminUsageSection(mount) {
             <span>Admin Company Usage Analytics</span>
             <span class="proj-mini-pill accent">maximiliansp03@gmail.com</span>
           </h3>
-          <small class="muted-note">Live server-side telemetry from <code>max.fyreflysystems.de</code> across all users &amp; devices (CET/CEST).</small>
+          <small class="muted-note">Live server-side telemetry from your mx-GPT server across all users &amp; devices (CET/CEST).</small>
         </div>
         <div class="admin-usage-ctrls">
           <select id="auDays">
@@ -5210,12 +5234,12 @@ function setSettingsTab(tab) {
 function openSettings(initialTab = 'models') {
   const tab = typeof initialTab === 'string' ? initialTab : 'models';
   const s = S.settings || {};
-  S.selectedPreset = s.providerPreset || s.endpointType || 'mxgpt';
+  S.selectedPreset = s.providerPreset || s.endpointType || 'ollama';
   // Tab 1: Models & Agent Role Routing
-  $('#setFastModel').value = s.fastModel || 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning';
-  $('#setSmartModel').value = s.smartModel || 'prov:nebius-eu-west2/thinkingmachines/Inkling-2-Small';
-  $('#setAgentModel').value = s.agentModel || s.fastModel || 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning';
-  $('#setGraphMapperModel').value = s.graphMapperModel || s.fastModel || 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning';
+  $('#setFastModel').value = s.fastModel || '';
+  $('#setSmartModel').value = s.smartModel || '';
+  $('#setAgentModel').value = s.agentModel || s.fastModel || '';
+  $('#setGraphMapperModel').value = s.graphMapperModel || s.fastModel || '';
   $('#setDefaultMode').value = ['auto', 'fast', 'smart', 'pacific'].includes(s.defaultMode) ? s.defaultMode : 'auto';
   $('#setDefaultThink').value = s.think || 'low';
   $('#setCustomInstr').value = s.customInstructions || '';
@@ -5223,8 +5247,8 @@ function openSettings(initialTab = 'models') {
   $('#overboostMsg').hidden = true;
   renderOverboostUI();
   // Tab 2: Providers & API Keys
-  $('#setEndpointType').value = s.endpointType || 'mxgpt';
-  $('#setEndpointUrl').value = s.endpointUrl || 'https://max.fyreflysystems.de';
+  $('#setEndpointType').value = s.endpointType || 'ollama';
+  $('#setEndpointUrl').value = s.endpointUrl || 'http://127.0.0.1:11434';
   $('#setUsername').value = s.username || '';
   $('#setPassword').value = '';
   $('#setPassword').placeholder = s.hasPassword ? '•••••••• (saved — leave blank to keep)' : 'Enter password';
@@ -5285,16 +5309,16 @@ function collectSettingsForm() {
   const pw = $('#setPassword').value;
   const key = $('#setApiKey').value.trim();
   const containerOn = $('#setToolContainer').checked;
-  const fastModel = $('#setFastModel').value.trim() || 'lfm3:latest';
+  const fastModel = $('#setFastModel').value.trim() || $('#setSmartModel').value.trim();
   return {
     endpointType: $('#setEndpointType').value,
     providerPreset: S.selectedPreset || $('#setEndpointType').value,
-    endpointUrl: $('#setEndpointUrl').value.trim() || 'https://max.fyreflysystems.de',
+    endpointUrl: $('#setEndpointUrl').value.trim() || 'http://127.0.0.1:11434',
     username: $('#setUsername').value.trim(),
     password: pw ? pw : '__KEEP__',
     apiKey: key ? key : '__KEEP__',
     fastModel,
-    smartModel: $('#setSmartModel').value.trim() || 'inkling-2-mini:latest',
+    smartModel: $('#setSmartModel').value.trim() || fastModel,
     agentModel: $('#setAgentModel').value.trim() || fastModel,
     graphMapperModel: $('#setGraphMapperModel').value.trim() || fastModel,
     defaultMode: $('#setDefaultMode').value || 'copilot',
@@ -5668,9 +5692,7 @@ if ($('#lpDiscoverOllamaBtn')) {
       onPick: (srv) => {
         $('#lpUrl').value = srv.url;
         if (srv.models?.length) {
-          const first = srv.models[0].name;
-          const smart = srv.models.find((m) => /14b|20b|24b|27b|30b|32b|70b|inkling|qwen|granite|deepseek|llama/i.test(m.name))?.name || first;
-          const fast = srv.models.find((m) => /3b|4b|7b|8b|9b|mini|flash|lightning|lfm/i.test(m.name))?.name || first;
+          const { fast, smart } = pickLocalModels(srv.models);
           $('#lpFast').value = fast;
           $('#lpSmart').value = smart;
         }
@@ -5722,11 +5744,9 @@ $('#loginMxgptForm').onsubmit = async (e) => {
     const r = await CW.login({
       endpointType: 'mxgpt',
       providerPreset: 'mxgpt',
-      endpointUrl: $('#loginUrl').value.trim() || 'https://max.fyreflysystems.de',
+      endpointUrl: $('#loginUrl').value.trim(),
       username: $('#loginUser').value.trim(),
       password: $('#loginPw').value,
-      fastModel: 'lfm3:latest',
-      smartModel: 'inkling-2-mini:latest',
     });
     S.settings = r.settings;
     renderAccountUI();
@@ -5745,7 +5765,7 @@ $('#loginProviderForm').onsubmit = async (e) => {
   e.preventDefault();
   const err = $('#lpErr');
   const btn = $('#lpSubmitBtn');
-  const preset = S.providerPresets.find((x) => x.id === S.loginPreset) || S.providerPresets[1];
+  const preset = S.providerPresets.find((x) => x.id === S.loginPreset) || S.providerPresets.find((x) => x.id === 'ollama');
   err.textContent = '';
   btn.disabled = true;
   btn.textContent = 'Connecting…';
@@ -5788,6 +5808,12 @@ $('#filesToggleBtn').onclick = async () => {
   $('#filesToggleBtn').classList.toggle('on', S.toolOsFiles);
   await CW.saveSettings({ toolOsFiles: S.toolOsFiles });
   toast(S.toolOsFiles ? 'OS File Access enabled' : 'OS File Access disabled');
+};
+$('#simpleToggleBtn').onclick = async () => {
+  S.simpleMode = !S.simpleMode;
+  renderSimpleToggle();
+  await CW.saveSettings({ simpleChat: S.simpleMode }).catch(() => {});
+  toast(S.simpleMode ? 'Simple chat ON — web, files, code & tools are off for faster replies' : 'Simple chat OFF — full tools enabled');
 };
 $('#containerToggleBtn').onclick = async () => {
   S.containerEnabled = !S.containerEnabled;
@@ -5928,7 +5954,7 @@ async function handleUnlockOverboost() {
     msg.className = 'ob-msg ok';
     msg.textContent = `⚡ Overboost unlocked! ${S.availableModels.length} models available & all token limits removed.`;
     msg.hidden = false;
-    toast('⚡ Overboost unlocked — FyreFly Go models enabled & limits removed!');
+    toast('⚡ Overboost unlocked — Go models enabled & limits removed!');
   } catch (e) {
     msg.className = 'ob-msg';
     msg.textContent = e.message || 'Incorrect Overboost password';
@@ -5946,17 +5972,17 @@ $('#overboostLockBtn').onclick = async () => {
     const r = await CW.lockOverboost();
     S.settings = r.settings || S.settings;
     if (Array.isArray(r.models)) S.availableModels = r.models;
-    $('#setFastModel').value = S.settings.fastModel || 'lfm3:latest';
-    $('#setSmartModel').value = S.settings.smartModel || 'inkling-2-mini:latest';
-    $('#setAgentModel').value = S.settings.agentModel || 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning';
-    $('#setGraphMapperModel').value = S.settings.graphMapperModel || 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning';
+    $('#setFastModel').value = S.settings.fastModel || '';
+    $('#setSmartModel').value = S.settings.smartModel || '';
+    $('#setAgentModel').value = S.settings.agentModel || S.settings.fastModel || '';
+    $('#setGraphMapperModel').value = S.settings.graphMapperModel || S.settings.fastModel || '';
     renderOverboostUI();
     renderAvailableModelsDropdown();
     renderFetchedModels(S.availableModels);
     $('#modeHint').textContent = modeHintText(S.mode);
     const msg = $('#overboostMsg');
     msg.className = 'ob-msg';
-    msg.textContent = 'Overboost disabled — FyreFly Go models hidden & standard token limits active.';
+    msg.textContent = 'Overboost disabled — Go models hidden & standard token limits active.';
     msg.hidden = false;
     toast('Overboost disabled');
   } catch (e) {
@@ -6298,8 +6324,8 @@ $('#saveAsProfileBtn').onclick = async () => {
 
 // Settings & Providers Modal wiring
 $('#resetDefaultProviderBtn').onclick = () => {
-  selectProviderPreset('mxgpt', true);
-  toast('Reset to default: https://max.fyreflysystems.de');
+  selectProviderPreset('ollama', true);
+  toast('Reset to default: Local Ollama (http://127.0.0.1:11434)');
 };
 $('#fmTarget').onclick = (e) => {
   const b = e.target.closest('button[data-target]');
@@ -6316,10 +6342,9 @@ $('#setEndpointType').onchange = () => {
     $('#providerHint').textContent = matching.hint || '';
     renderProviderChips();
   }
-  if (t === 'mxgpt' && !$('#setEndpointUrl').value.includes('fyrefly')) $('#setEndpointUrl').value = 'https://max.fyreflysystems.de';
-  else if (t === 'ollama' && $('#setEndpointUrl').value.includes('fyrefly')) $('#setEndpointUrl').value = 'http://127.0.0.1:11434';
+  if (t === 'ollama' && !$('#setEndpointUrl').value.trim()) $('#setEndpointUrl').value = 'http://127.0.0.1:11434';
   else if (t === 'anthropic' && !$('#setEndpointUrl').value.includes('anthropic')) $('#setEndpointUrl').value = 'https://api.anthropic.com';
-  else if (t === 'openai' && ($('#setEndpointUrl').value.includes('fyrefly') || $('#setEndpointUrl').value.includes('11434'))) $('#setEndpointUrl').value = 'https://api.openai.com/v1';
+  else if (t === 'openai' && $('#setEndpointUrl').value.includes('11434')) $('#setEndpointUrl').value = 'https://api.openai.com/v1';
 };
 $('#testConnBtn').onclick = async () => {
   const out = $('#testOut');
@@ -6374,6 +6399,10 @@ $('#saveSettingsBtn').onclick = async () => {
 
 // Updater Modal wiring
 $('#updCheckBtn').onclick = () => runUpdateCheck(true);
+// About tab: the only outbound links (company website + GitHub repo)
+document.querySelectorAll('[data-ext-url]').forEach((b) => {
+  b.addEventListener('click', () => CW.openExternal(b.dataset.extUrl));
+});
 $('#updOpenGithubBtn').onclick = () => CW.openExternal(S.updateInfo?.releaseUrl || 'https://github.com/mxsp/mxgpt/releases');
 $('#updCopyCmdBtn').onclick = () => { navigator.clipboard?.writeText($('#updCmdText').textContent || ''); toast('Command copied'); };
 $('#updAutoInstallChk').onchange = async () => {
@@ -7407,7 +7436,7 @@ async function renderVaultPanel(targetEl = null) {
             <label class="field">
               <span>Vault Endpoint (Local / LAN IP / Internet)</span>
               <select id="vModeSel">
-                <option value="internet" ${cfg.mode === "internet" ? "selected" : ""}>Internet — https://max.fyreflysystems.de</option>
+                <option value="internet" ${cfg.mode === "internet" ? "selected" : ""}>Internet — your mx-GPT server (Providers)</option>
                 <option value="lan" ${cfg.mode === "lan" ? "selected" : ""}>LAN IP — http://192.168.1.100:8088 (LAN direct)</option>
                 <option value="local" ${cfg.mode === "local" ? "selected" : ""}>Local — http://127.0.0.1:8088</option>
                 <option value="custom" ${cfg.mode === "custom" ? "selected" : ""}>Custom IP / Domain…</option>

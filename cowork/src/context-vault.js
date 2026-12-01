@@ -6,9 +6,9 @@
  * - All PDF text, documents, and persistent memories are encrypted locally on the user's
  *   device with AES-256-GCM BEFORE being sent to the server (or any configured endpoint).
  * - Supports selectable endpoints:
- *     * internet: https://max.fyreflysystems.de (default, works everywhere)
+ *     * internet: your mx-GPT server (Providers → mx-GPT Server URL)
  *     * lan:      http://192.168.1.100:8088   (direct gigabit LAN to the server)
- *     * local:    http://127.0.0.1:8088        (local machine)
+ *     * local:    http://127.0.0.1:8088        (local machine, default)
  *     * custom:   any IP or domain URL
  */
 
@@ -20,7 +20,7 @@ const endpoint = require('./endpoint');
 const localFiles = require('./local-files');
 
 const PRESET_ENDPOINTS = {
-  internet: 'https://max.fyreflysystems.de',
+  internet: '',
   lan: 'http://192.168.1.100:8088',
   local: 'http://127.0.0.1:8088',
 };
@@ -73,11 +73,14 @@ function decryptE2EE(payload, rawKey) {
 // ---- Endpoint Resolution & Authenticated Fetch
 function getVaultConfig() {
   const s = storage.getSettings();
-  const mode = ['internet', 'lan', 'local', 'custom'].includes(s.vaultEndpointMode) ? s.vaultEndpointMode : 'internet';
-  const baseUrl = (
+  const mode = ['internet', 'lan', 'local', 'custom'].includes(s.vaultEndpointMode) ? s.vaultEndpointMode : 'local';
+  const serverUrl = s.endpointType === 'mxgpt' && s.endpointUrl ? s.endpointUrl : '';
+  const baseUrl = String(
     mode === 'custom'
-      ? (s.vaultCustomUrl || PRESET_ENDPOINTS.internet)
-      : (PRESET_ENDPOINTS[mode] || PRESET_ENDPOINTS.internet)
+      ? (s.vaultCustomUrl || PRESET_ENDPOINTS.local)
+      : mode === 'internet'
+        ? (serverUrl || PRESET_ENDPOINTS.local)
+        : (PRESET_ENDPOINTS[mode] || PRESET_ENDPOINTS.local)
   ).trim().replace(/\/+$/, '');
   const vaultKey = String(s.vaultKey || '').trim();
   const defaultDomain = String(s.vaultDomain || (s.username?.includes('@') && !s.username.endsWith('@gmail.com') ? s.username.split('@')[1] : 'grimm.durag.com')).trim().toLowerCase();

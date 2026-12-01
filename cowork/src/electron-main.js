@@ -57,6 +57,8 @@ if (!gotLock) {
   });
 }
 
+
+
 function sendMenuAction(action, payload = null) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('cowork:menu', { action, payload });
@@ -93,8 +95,8 @@ function buildAppMenu() {
       label: 'Mode',
       submenu: [
         { label: 'Auto (System One Router)', accelerator: 'CmdOrCtrl+1', click: () => sendMenuAction('set-mode', 'auto') },
-        { label: 'Fast Orchestrator (Lightning)', accelerator: 'CmdOrCtrl+2', click: () => sendMenuAction('set-mode', 'fast') },
-        { label: 'Smart Orchestrator (Inkling)', accelerator: 'CmdOrCtrl+3', click: () => sendMenuAction('set-mode', 'smart') },
+        { label: 'Fast Orchestrator', accelerator: 'CmdOrCtrl+2', click: () => sendMenuAction('set-mode', 'fast') },
+        { label: 'Smart Orchestrator', accelerator: 'CmdOrCtrl+3', click: () => sendMenuAction('set-mode', 'smart') },
         { label: 'Pacific Council', accelerator: 'CmdOrCtrl+4', click: () => sendMenuAction('set-mode', 'pacific') },
         { type: 'separator' },
         { label: 'Toggle Studio Drawer', accelerator: 'CmdOrCtrl+B', click: () => sendMenuAction('toggle-drawer') },
@@ -260,10 +262,9 @@ function registerIpc() {
   ipcMain.handle('overboost:lock', async () => {
     const cur = storage.getSettings();
     const patch = { overboostEnabled: false };
-    if (/^opencode-go\//i.test(cur.fastModel || '')) patch.fastModel = 'lfm3:latest';
-    if (/^opencode-go\//i.test(cur.smartModel || '')) patch.smartModel = 'inkling-2-mini:latest';
-    if (/^opencode-go\//i.test(cur.agentModel || '')) patch.agentModel = 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning';
-    if (/^opencode-go\//i.test(cur.graphMapperModel || '')) patch.graphMapperModel = 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning';
+    for (const k of ['fastModel', 'smartModel', 'agentModel', 'graphMapperModel']) {
+      if (/^opencode-go\//i.test(cur[k] || '')) patch[k] = '';
+    }
     storage.saveSettings(patch);
     let models = [];
     try {
@@ -293,9 +294,9 @@ function registerIpc() {
 
   ipcMain.handle('auth:login', async (_, creds) => {
     const patch = {
-      endpointType: creds?.endpointType || 'mxgpt',
-      providerPreset: creds?.providerPreset || creds?.endpointType || 'mxgpt',
-      endpointUrl: String(creds?.endpointUrl || 'https://max.fyreflysystems.de').trim().replace(/\/+$/, ''),
+      endpointType: creds?.endpointType || 'ollama',
+      providerPreset: creds?.providerPreset || creds?.endpointType || 'ollama',
+      endpointUrl: String(creds?.endpointUrl || ((creds?.endpointType || 'ollama') === 'ollama' ? 'http://127.0.0.1:11434' : '')).trim().replace(/\/+$/, ''),
       username: String(creds?.username || '').trim(),
       password: creds?.password || '__KEEP__',
       apiKey: creds?.apiKey ? String(creds.apiKey).trim() : '__KEEP__',
@@ -305,6 +306,15 @@ function registerIpc() {
 
     // Verify credentials against the remote/local provider before persisting
     const testRes = await endpoint.testConnection(patch);
+    // Local-first: when connecting to Ollama without explicit models, auto-pick from the installed models.
+    if (patch.endpointType === 'ollama' && Array.isArray(testRes?.models) && testRes.models.length) {
+      const picks = endpoint.pickLocalModels(testRes.models.map((m) => m.name || m));
+      if (!patch.fastModel) patch.fastModel = picks.fast;
+      if (!patch.smartModel) patch.smartModel = picks.smart;
+      const cur = storage.getSettings();
+      if (!cur.agentModel) patch.agentModel = patch.fastModel;
+      if (!cur.graphMapperModel) patch.graphMapperModel = patch.fastModel;
+    }
     storage.saveSettings({ ...patch, signedIn: true });
     endpoint.resetSession();
     return { ok: true, connection: testRes, settings: storage.publicSettings() };
@@ -318,7 +328,7 @@ function registerIpc() {
 
   ipcMain.handle('providers:presets', () => ({
     presets: endpoint.PROVIDER_PRESETS,
-    defaultUrl: 'https://max.fyreflysystems.de',
+    defaultUrl: 'http://127.0.0.1:11434',
   }));
   ipcMain.handle('providers:list', () => ({
     providers: storage.publicProviders(),
@@ -360,7 +370,7 @@ function registerIpc() {
     const days = opts?.days ?? 30;
     const res = await dialog.showSaveDialog(mainWindow, {
       title: 'Export Company Usage CSV',
-      defaultPath: path.join(localFiles.getWorkspace(), `fyrefly-usage-${days}d.csv`),
+      defaultPath: path.join(localFiles.getWorkspace(), `mx-cowork-usage-${days}d.csv`),
       filters: [{ name: 'CSV Spreadsheet', extensions: ['csv'] }],
     });
     if (res.canceled || !res.filePath) return { canceled: true };
@@ -587,7 +597,7 @@ function registerIpc() {
     if (!prompt) throw new Error('Prompt is required');
 
     const streamId = String(payload?.streamId || storage.newId('str'));
-    const mode = ['fast', 'smart', 'copilot', 'copilot_b'].includes(payload?.mode) ? payload.mode : storage.getSettings().defaultMode;
+    const mode = ['auto', 'fast', 'smart', 'pacific', 'copilot', 'copilot_b'].includes(payload?.mode) ? payload.mode : storage.getSettings().defaultMode;
     const think = ['off', 'low', 'medium', 'high'].includes(payload?.think) ? payload.think : storage.getSettings().think;
 
     let chat = payload?.chatId ? storage.getChat(payload.chatId) : null;
@@ -653,7 +663,8 @@ function registerIpc() {
         stdExecTarget,
         autoAcceptEdits: preAutoAcceptEdits,
         autoRunCode: preAutoRunCode,
-        chatScope: payload?.chatScope || (chat.projectId ? 'project' : 'quick'),
+        chatScope: chat.projectId ? 'project' : 'quick',
+        simple: Boolean(payload?.simple) && !isHarness,
         isHarness,
         think,
         signal: controller.signal,

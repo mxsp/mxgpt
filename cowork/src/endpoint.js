@@ -3,10 +3,10 @@
 /**
  * Multi-Provider LLM Endpoint Client for mx-Cowork:
  *
- *   1. mx-GPT Remote Endpoint (DEFAULT: https://max.fyreflysystems.de)
+ *   1. Direct Ollama Endpoint (DEFAULT, Localhost / LAN)
+ *      NDJSON streaming (/api/chat) with thinking calibration & queue priority headers.
+ *   2. Self-hosted mx-GPT Server
  *      Cookie auth (/api/login), SSE streaming (/api/chat), ephemeral chat cleanup.
- *   2. Direct Ollama Endpoint (Localhost / LAN)
- *      NDJSON streaming (/api/chat) with Inkling thinking calibration & queue priority headers.
  *   3. OpenAI & OpenAI-Compatible Providers
  *      OpenAI, OpenRouter, Groq, Google Gemini (OpenAI compat), Mistral, LM Studio, Custom.
  *      Bearer auth, /models discovery, SSE /chat/completions streaming (content + reasoning_content).
@@ -20,27 +20,35 @@ const USER_AGENT = 'Mozilla/5.0 (compatible; mx-Cowork/1.2)';
 
 const PROVIDER_PRESETS = [
   {
-    id: 'mxgpt',
-    label: 'mx-GPT (Default)',
+    id: 'ollama',
+    label: 'Local Ollama',
     badge: 'Default',
+    endpointType: 'ollama',
+    endpointUrl: 'http://127.0.0.1:11434',
+    fastModel: '',
+    smartModel: '',
+    authMode: 'none',
+    hint: 'Local or LAN Ollama server (default, no API key). Installed models are detected automatically.',
+  },
+  {
+    id: 'mxgpt',
+    label: 'mx-GPT Server',
     endpointType: 'mxgpt',
-    endpointUrl: 'https://max.fyreflysystems.de',
-    fastModel: 'lfm3:latest',
-    smartModel: 'inkling-2-mini:latest',
-    copilotBModel: 'nemotron-3.5-lightning',
+    endpointUrl: '',
+    fastModel: '',
+    smartModel: '',
     authMode: 'login',
-    hint: 'Default hosted mx-GPT server at https://max.fyreflysystems.de (LFM3 Fast · Inkling Smart · nemotron-3.5-lightning Copilot B).',
+    hint: 'Self-hosted mx-GPT server (user number + password login).',
   },
   {
     id: 'opencode_go',
-    label: 'FyreFly Go',
-    badge: 'FyreFly Go',
+    label: 'OpenCode Go',
     endpointType: 'openai',
     endpointUrl: 'https://opencode.ai/zen/go/v1',
     fastModel: 'glm-5.3-flash',
     smartModel: 'deepseek-v4.1-flash',
     authMode: 'apikey',
-    hint: 'FyreFly Go (sign in to https://max.fyreflysystems.de and enable Overboost to use proxied FyreFly Go models with no extra key).',
+    hint: 'OpenCode Go OpenAI-compatible API (your own API key).',
   },
   {
     id: 'openai',
@@ -101,16 +109,6 @@ const PROVIDER_PRESETS = [
     smartModel: 'mistral-large-latest',
     authMode: 'apikey',
     hint: 'Mistral AI API (Mistral Small Fast + Mistral Large Smart).',
-  },
-  {
-    id: 'ollama',
-    label: 'Direct Ollama',
-    endpointType: 'ollama',
-    endpointUrl: 'http://127.0.0.1:11434',
-    fastModel: 'lfm3:latest',
-    smartModel: 'inkling-2-mini:latest',
-    authMode: 'none',
-    hint: 'Local or LAN Ollama server (no API key required).',
   },
   {
     id: 'lmstudio',
@@ -356,7 +354,7 @@ async function testConnection(overrideCfg = null) {
     };
   }
 
-  // Default: mx-GPT remote endpoint (https://max.fyreflysystems.de)
+  // mx-GPT server endpoint
   resetSession();
   const res = await mxgptFetch(cfg, '/api/models', { signal: AbortSignal.timeout(15000) });
   if (!res.ok) {
@@ -384,9 +382,9 @@ async function testConnection(overrideCfg = null) {
       mode: m.mode || '',
       params: m.params || '',
       providerId: m.providerId || '',
-      providerName: isFyreFlyGo(m) ? 'FyreFly Go' : (m.providerName || ''),
+      providerName: isFyreFlyGo(m) ? 'Go' : (m.providerName || ''),
       region: m.region || '',
-      badge: isFyreFlyGo(m) ? 'FyreFly Go' : (m.badge || (m.cloud ? `FyreFly(${m.region || m.providerName || 'Cloud'})` : 'FyreFlyL')),
+      badge: isFyreFlyGo(m) ? 'Go' : neutralBadge(m),
       badgeKind: isFyreFlyGo(m) ? 'go' : (m.badgeKind || (m.cloud ? 'region' : 'local')),
       tierBadge: m.tierBadge || '',
       cloud: Boolean(m.cloud),
@@ -394,9 +392,19 @@ async function testConnection(overrideCfg = null) {
   };
 }
 
+// Strip server-side vendor branding from model badges ("FyreFlyL" → "Local", "FyreFly(eu-west2)" → "eu-west2").
+function neutralBadge(m) {
+  const raw = String(m.badge || '').trim();
+  if (!raw) return m.cloud ? (m.region || m.providerName || 'Cloud') : 'Local';
+  if (/^fyrefly\s*l$/i.test(raw) || /^fyreflyl$/i.test(raw)) return 'Local';
+  const inner = raw.match(/^fyrefly\s*\(([^)]+)\)$/i);
+  if (inner) return inner[1];
+  return raw.replace(/fyrefly\s*/ig, '').trim() || (m.cloud ? 'Cloud' : 'Local');
+}
+
 /**
  * Run a single completion turn against the configured provider
- * (mx-GPT default, Ollama, OpenAI-compatible, or Anthropic).
+ * (Ollama default, mx-GPT server, OpenAI-compatible, or Anthropic).
  */
 const MAX_CONTEXT_TOKENS = 262144; // Hard 256k context cap across ALL providers
 const RESERVED_OUTPUT_TOKENS = 8192;
@@ -408,8 +416,8 @@ function estimateTextTokens(val) {
 }
 
 /**
- * Enforces a hard 256k token context cap regardless of provider (Ollama, Nebius,
- * FyreFly Go, OpenAI, Anthropic, mx-GPT). Preserves systemPrompt (capped at 32k)
+ * Enforces a hard 256k token context cap regardless of provider (Ollama,
+ * OpenAI-compatible, Anthropic, mx-GPT). Preserves systemPrompt (capped at 32k)
  * and packs the newest messages first, trimming older turns when needed.
  */
 function enforceMaxContext(systemPrompt = '', messages = [], maxTokens = MAX_CONTEXT_TOKENS) {
@@ -534,7 +542,7 @@ async function chatCompletion({
       onEvent,
     });
   }
-  // Models managed on the server (prov:<id>/<model> or opencode-go/<model>) route through the unified proxy on max.fyreflysystems.de
+  // Models managed on the server (prov:<id>/<model> or opencode-go/<model>) route through the mx-GPT server's unified proxy
   if (/^(?:prov:|opencode-go\/)/i.test(chosenModel)) {
     return chatViaMxgptUnifiedProxy(cfg, {
       model: chosenModel,
@@ -1260,7 +1268,7 @@ async function chatViaMxgptUnifiedProxy(cfg, { model, systemPrompt, messages, im
   }
   if (!res.ok) {
     const txt = (await res.text().catch(() => '')).slice(0, 350);
-    throw new Error(`FyreFly Proxy HTTP ${res.status}: ${txt || res.statusText}`);
+    throw new Error(`Proxy HTTP ${res.status}: ${txt || res.statusText}`);
   }
 
   const reader = res.body.getReader();
@@ -1631,6 +1639,42 @@ async function fetchMyServerUsage({ days = 30 } = {}) {
   return data;
 }
 
+// Pick a fast (small) and smart (large) model from a list of installed local model tags.
+function pickLocalModels(names = []) {
+  const list = names.map(String).filter((n) => n && !/embed/i.test(n));
+  const first = list[0] || '';
+  const sizeOf = (n) => {
+    const m = String(n).match(/(\d+(?:\.\d+)?)\s*b\b/i);
+    return m ? Number(m[1]) : NaN;
+  };
+  const sized = list.filter((n) => Number.isFinite(sizeOf(n))).sort((a, b) => sizeOf(a) - sizeOf(b));
+  const fast = list.find((n) => /mini|flash|tiny|small|lite/i.test(n)) || sized[0] || first;
+  const smart = sized.length ? sized[sized.length - 1] : (list.find((n) => n !== fast) || first);
+  return { fast, smart };
+}
+
+/**
+ * Local-first safety net: when the provider is Ollama and no Fast/Smart model has been chosen yet
+ * (e.g. first launch via "Continue offline"), detect the installed models once and persist a pick.
+ */
+async function ensureLocalModels() {
+  const cfg = storage.getSettings();
+  if (cfg.endpointType !== 'ollama' || (cfg.fastModel && cfg.smartModel)) return cfg;
+  try {
+    const r = await module.exports.testConnection(null);
+    const names = (r.models || []).map((m) => m.name || m).filter(Boolean);
+    if (!names.length) return cfg;
+    const picks = pickLocalModels(names);
+    const patch = {};
+    if (!cfg.fastModel) patch.fastModel = cfg.smartModel || picks.fast;
+    if (!cfg.smartModel) patch.smartModel = cfg.fastModel || picks.smart;
+    if (!cfg.agentModel) patch.agentModel = patch.fastModel || cfg.fastModel;
+    if (!cfg.graphMapperModel) patch.graphMapperModel = patch.fastModel || cfg.fastModel;
+    storage.saveSettings(patch);
+  } catch {}
+  return storage.getSettings();
+}
+
 async function routeAutoMode({ prompt = '', hasAttachments = false, signal } = {}) {
   const cfg = storage.getSettings();
   if (cfg.endpointType !== 'mxgpt') return null;
@@ -1639,7 +1683,8 @@ async function routeAutoMode({ prompt = '', hasAttachments = false, signal } = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ prompt: String(prompt || '').slice(0, 2000), hasAttachments: Boolean(hasAttachments) }),
-      signal: signal || AbortSignal.timeout(4500),
+      // Hard 2.5s cap even when the turn's own abort signal is passed — routing must never stall the first token.
+      signal: signal && AbortSignal.any ? AbortSignal.any([signal, AbortSignal.timeout(2500)]) : AbortSignal.timeout(2500),
     });
     if (!res.ok) return null;
     const data = await res.json().catch(() => null);
@@ -1661,4 +1706,6 @@ module.exports = {
   fetchMyServerUsage,
   routeAutoMode,
   modelRejectsNativeTools,
+  pickLocalModels,
+  ensureLocalModels,
 };

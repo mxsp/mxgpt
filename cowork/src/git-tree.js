@@ -68,7 +68,7 @@ async function ensureLocalIdentity(workspace) {
   }
   const email = await runGit(['config', '--get', 'user.email'], workspace, 3000);
   if (!email.ok || !email.stdout.trim()) {
-    await runGit(['config', 'user.email', 'cowork@fyreflysystems.de'], workspace, 3000);
+    await runGit(['config', 'user.email', 'cowork@localhost'], workspace, 3000);
   }
 }
 

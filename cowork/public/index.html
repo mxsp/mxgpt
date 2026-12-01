@@ -9,6 +9,7 @@
 <body>
 <svg style="display:none" aria-hidden="true">
   <symbol id="i-star" viewBox="0 0 24 24"><path d="M4 19V6l8 7 8-7v13" stroke-width="2.3"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 12a8 8 0 01-11.6 7.1L4 20l1-4.6A8 8 0 1121 12z"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></symbol>
   <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
@@ -60,17 +61,17 @@
   <main class="login-card">
     <div class="login-star"><svg><use href="#i-star"/></svg></div>
     <h1>Welcome to mx-Cowork</h1>
-    <p>Sign in to your private AI workspace at <b>max.fyreflysystems.de</b> or connect another provider.</p>
+    <p>Local-first: connect to an <b>Ollama</b> server on this machine or your LAN — or use another provider.</p>
 
     <div class="login-tabs" id="loginTabs">
-      <button type="button" data-ltab="mxgpt" class="on">mx-GPT Login</button>
-      <button type="button" data-ltab="provider">Other Provider</button>
+      <button type="button" data-ltab="provider" class="on">Local Ollama / Provider</button>
+      <button type="button" data-ltab="mxgpt">mx-GPT Server</button>
     </div>
 
-    <form id="loginMxgptForm">
+    <form id="loginMxgptForm" hidden>
       <label for="loginUrl">Server URL</label>
       <div class="login-input" style="margin-bottom:12px">
-        <input id="loginUrl" type="text" value="https://max.fyreflysystems.de" placeholder="https://max.fyreflysystems.de" />
+        <input id="loginUrl" type="text" value="" placeholder="https://your-mxgpt-server.example" />
       </div>
       <label for="loginUser">User number</label>
       <div class="login-input" style="margin-bottom:12px">
@@ -85,7 +86,7 @@
       <div class="login-err" id="loginErr" role="alert"></div>
     </form>
 
-    <form id="loginProviderForm" hidden>
+    <form id="loginProviderForm">
       <label>Choose Provider</label>
       <div class="provider-chips login-prov-chips" id="loginProviderChips"></div>
       <label for="lpUrl" style="margin-top:10px">Endpoint URL</label>
@@ -110,11 +111,11 @@
       <div class="login-row">
         <div>
           <label for="lpFast">Fast Model</label>
-          <div class="login-input"><input id="lpFast" type="text" placeholder="gpt-4o-mini" /></div>
+          <div class="login-input"><input id="lpFast" type="text" placeholder="auto-detect" /></div>
         </div>
         <div>
           <label for="lpSmart">Smart Model</label>
-          <div class="login-input"><input id="lpSmart" type="text" placeholder="gpt-4o" /></div>
+          <div class="login-input"><input id="lpSmart" type="text" placeholder="auto-detect" /></div>
         </div>
       </div>
       <button class="login-submit" id="lpSubmitBtn" type="submit">Connect &amp; Continue</button>
@@ -181,7 +182,7 @@
           <span class="avatar" id="userAvatar">M</span>
           <span class="user-meta">
             <b id="userName">mx-GPT</b>
-            <small id="connLabel">max.fyreflysystems.de</small>
+            <small id="connLabel">Local Ollama</small>
           </span>
           <svg class="uc-chev"><use href="#i-settings"/></svg>
         </button>
@@ -197,7 +198,7 @@
         <span id="chatTitle">New chat</span>
         <span class="model-pill" id="topModel">Copilot</span>
         <select class="model-select" id="activeModelSelect" title="Select available model for the active mode"></select>
-        <span class="overboost-badge" id="overboostTopBadge" hidden title="Overboost Active — FyreFly Go models unlocked &amp; all token limits removed">⚡ Overboost</span>
+        <span class="overboost-badge" id="overboostTopBadge" hidden title="Overboost Active — Go models unlocked &amp; all token limits removed">⚡ Overboost</span>
         <button class="persona-pill" id="wsTopPill" title="Active project / OS folder — click to browse OS files">
           <svg><use href="#i-folder"/></svg>
           <span id="wsTopLabel">Documents</span>
@@ -304,17 +305,18 @@
             <div class="c-left">
               <button class="icon-btn" id="attachFileBtn" title="Attach / pin local OS files to chat"><svg><use href="#i-plus"/></svg></button>
               <button class="tool-toggle" id="workflowsBtn" title="Open reusable /workflows &amp; prompt templates"><span>/</span></button>
+              <button class="tool-toggle simple-btn" id="simpleToggleBtn" aria-pressed="false" title="Simple chat — plain conversation: no web, files, code, MCP, skills or planning. Fastest replies."><svg><use href="#i-chat"/></svg><span>Simple</span></button>
               <button class="tool-toggle cm-trigger" id="composerMenuBtn" title="Open unified controls menu (Auto Mode, Container/Host Env, Think, Tools &amp; Settings)">
                 <svg><use href="#i-settings"/></svg><span id="composerMenuSummary">Controls</span>
               </button>
             </div>
             <div class="c-right">
-              <div class="mode-control" id="modeControl" data-mode="auto" title="Auto · Fast (Lightning Orchestrator) · Smart (Inkling Orchestrator) · Pacific Council">
+              <div class="mode-control" id="modeControl" data-mode="auto" title="Auto · Fast Orchestrator · Smart Orchestrator · Pacific Council">
                 <div class="mode-seg" id="modeSeg" role="radiogroup" aria-label="Execution mode">
                   <span class="mode-thumb" aria-hidden="true"></span>
-                  <button type="button" data-mode="auto" class="on" role="radio" aria-checked="true" title="Auto — automatically picks Fast (Lightning) or Smart (Inkling) orchestrator per task"><svg><use href="#i-spark"/></svg><span>Auto</span></button>
-                  <button type="button" data-mode="fast" role="radio" aria-checked="false" title="Fast Orchestrator — Nemotron-3.5-Lightning (Nebius Test) + full tools &amp; subagents"><svg><use href="#i-cpu"/></svg><span>Fast</span></button>
-                  <button type="button" data-mode="smart" role="radio" aria-checked="false" title="Smart Orchestrator — Inkling-2-Small (Nebius Test) + full tools &amp; subagents"><svg><use href="#i-agents"/></svg><span>Smart</span></button>
+                  <button type="button" data-mode="auto" class="on" role="radio" aria-checked="true" title="Auto — automatically picks the Fast or Smart orchestrator per task"><svg><use href="#i-spark"/></svg><span>Auto</span></button>
+                  <button type="button" data-mode="fast" role="radio" aria-checked="false" title="Fast Orchestrator — your Fast model + full tools &amp; subagents"><svg><use href="#i-cpu"/></svg><span>Fast</span></button>
+                  <button type="button" data-mode="smart" role="radio" aria-checked="false" title="Smart Orchestrator — your Smart model + full tools &amp; subagents"><svg><use href="#i-agents"/></svg><span>Smart</span></button>
                   <button type="button" data-mode="pacific" role="radio" aria-checked="false" title="Pacific Council — up to 6 arguing specialist agents (1 vote each) + Chief (3 votes) + long-horizon execution"><svg><use href="#i-star"/></svg><span>Pacific</span></button>
                 </div>
               </div>
@@ -325,7 +327,7 @@
         <div class="fineprint">
           <span id="modeHint">Copilot: Smart plans &amp; synthesizes · Fast retrieves local files &amp; web</span>
           <span class="dot">·</span>
-          <button class="link-btn" id="footProviderBtn" type="button">max.fyreflysystems.de</button>
+          <button class="link-btn" id="footProviderBtn" type="button">Local Ollama</button>
           <span class="dot">·</span>
           <button class="link-btn" id="footLoginBtn" type="button">Account</button>
         </div>
@@ -739,6 +741,7 @@
       <button type="button" data-stab="company">Company &amp; MCP</button>
       <button type="button" data-stab="vault">Context Vault</button>
       <button type="button" data-stab="container">Container</button>
+      <button type="button" data-stab="about">About</button>
     </div>
     <div class="modal-body">
       <!-- Tab 1: Models & Agent Role Routing -->
@@ -746,31 +749,31 @@
         <datalist id="availableModelsList"></datalist>
         <div class="field-row">
           <label class="field">
-            <span>Fast Orchestrator Model (Nebius Test Lightning)</span>
-            <input type="text" id="setFastModel" list="availableModelsList" placeholder="prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning" />
+            <span>Fast Orchestrator Model</span>
+            <input type="text" id="setFastModel" list="availableModelsList" placeholder="e.g. qwen3:4b" />
           </label>
           <label class="field">
-            <span>Smart Orchestrator Model (Nebius Test Inkling)</span>
-            <input type="text" id="setSmartModel" list="availableModelsList" placeholder="prov:nebius-eu-west2/thinkingmachines/Inkling-2-Small" />
+            <span>Smart Orchestrator Model</span>
+            <input type="text" id="setSmartModel" list="availableModelsList" placeholder="e.g. qwen3:30b" />
           </label>
         </div>
         <div class="field-row">
           <label class="field">
-            <span>Subagent / Worker Model (Nebius Test Lightning)</span>
-            <input type="text" id="setAgentModel" list="availableModelsList" placeholder="prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning" />
+            <span>Subagent / Worker Model</span>
+            <input type="text" id="setAgentModel" list="availableModelsList" placeholder="defaults to Fast model" />
           </label>
           <label class="field">
-            <span>Knowledge Graph Mapper Model (Nebius Test Lightning)</span>
-            <input type="text" id="setGraphMapperModel" list="availableModelsList" placeholder="prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning" />
+            <span>Knowledge Graph Mapper Model</span>
+            <input type="text" id="setGraphMapperModel" list="availableModelsList" placeholder="defaults to Fast model" />
           </label>
         </div>
         <div class="field-row">
           <label class="field" style="flex:0.7">
             <span>Default Mode</span>
             <select id="setDefaultMode">
-              <option value="auto">Auto (System One Router)</option>
-              <option value="fast">Fast (Lightning Orchestrator)</option>
-              <option value="smart">Smart (Inkling Orchestrator)</option>
+              <option value="auto">Auto Router</option>
+              <option value="fast">Fast Orchestrator</option>
+              <option value="smart">Smart Orchestrator</option>
               <option value="pacific">Pacific Council (6 Agents + Chief ×3)</option>
             </select>
           </label>
@@ -803,7 +806,7 @@
           <div class="ob-head">
             <div>
               <b>⚡ Overboost</b>
-              <small id="overboostDesc">Password-protected mode that unlocks FyreFly Go cloud models and removes all token usage limits.</small>
+              <small id="overboostDesc">Password-protected mode that unlocks Go cloud models and removes all token usage limits.</small>
             </div>
             <span class="badge-pill" id="overboostStatusBadge">Locked</span>
           </div>
@@ -812,7 +815,7 @@
             <button type="button" class="btn primary" id="overboostUnlockBtn">Unlock Overboost</button>
           </div>
           <div class="row-gap" id="overboostActiveRow" hidden>
-            <span class="muted-note" style="margin:0;flex:1">⚡ Energy active — all FyreFly Go models enabled &amp; all token limits removed.</span>
+            <span class="muted-note" style="margin:0;flex:1">⚡ Energy active — all Go models enabled &amp; all token limits removed.</span>
             <button type="button" class="btn danger" id="overboostLockBtn">Disable Overboost</button>
           </div>
           <div class="ob-msg" id="overboostMsg" hidden></div>
@@ -830,7 +833,7 @@
         <div class="field">
           <div class="field-label-row">
             <span>Active Endpoint Preset</span>
-            <button type="button" class="link-btn" id="resetDefaultProviderBtn">Reset to Default (max.fyreflysystems.de)</button>
+            <button type="button" class="link-btn" id="resetDefaultProviderBtn">Reset to Default (Local Ollama)</button>
           </div>
           <div class="provider-chips" id="providerChips"></div>
           <div class="provider-hint" id="providerHint"></div>
@@ -840,15 +843,15 @@
           <label class="field" style="flex:0.8">
             <span>Protocol</span>
             <select id="setEndpointType">
-              <option value="mxgpt">mx-GPT (Default)</option>
+              <option value="ollama">Direct Ollama (Default)</option>
               <option value="openai">OpenAI-Compatible</option>
               <option value="anthropic">Anthropic Claude</option>
-              <option value="ollama">Direct Ollama</option>
+              <option value="mxgpt">mx-GPT Server</option>
             </select>
           </label>
           <label class="field" style="flex:1.4">
             <span>Endpoint URL</span>
-            <input type="text" id="setEndpointUrl" placeholder="https://max.fyreflysystems.de" />
+            <input type="text" id="setEndpointUrl" placeholder="http://127.0.0.1:11434" />
           </label>
         </div>
 
@@ -978,6 +981,18 @@
       </div>
 
       <!-- Tab 5: Code Execution (Container & On-Machine Host) -->
+      <!-- Tab: About -->
+      <div class="stab-pane" data-spane="about">
+        <div class="saved-card about-card" style="padding:16px">
+          <b style="font-size:15px">mx-Cowork</b> <span class="muted-note" id="aboutVersion"></span>
+          <p class="muted-note" style="margin:8px 0 12px">Local-first AI coworker. Runs against your own Ollama server by default — your files never leave this machine unless you pick a cloud provider.</p>
+          <div class="about-links" style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn tiny" data-ext-url="https://fyreflysystems.de">fyreflysystems.de</button>
+            <button type="button" class="btn tiny" data-ext-url="https://github.com/mxsp/mxgpt">GitHub · mxsp/mxgpt</button>
+          </div>
+        </div>
+      </div>
+
       <div class="stab-pane" data-spane="container">
         <label class="field">
           <span>Standard Code Execution Environment</span>
@@ -1046,7 +1061,7 @@
           <div class="field-row">
             <label class="field">
               <span>Company / Division Name</span>
-              <input type="text" id="setCompanyName" placeholder="e.g. FyreFly Industrial Systems" />
+              <input type="text" id="setCompanyName" placeholder="e.g. Acme Industrial" />
             </label>
             <label class="field">
               <span>Department Profile</span>
@@ -1131,17 +1146,17 @@
         </div>
       </div>
 
-      <!-- Tab: Account & FyreFly Identity -->
+      <!-- Tab: Account (optional mx-GPT server identity) -->
       <div class="stab-pane" data-spane="account">
         <div class="saved-card" style="padding:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px">
           <div style="display:flex;align-items:center;gap:12px;min-width:0">
-            <div id="accSetAvatar" style="width:40px;height:40px;border-radius:12px;background:var(--accent-soft);color:var(--accent-ink);display:grid;place-items:center;font-weight:700;font-size:16px;flex:none">F</div>
+            <div id="accSetAvatar" style="width:40px;height:40px;border-radius:12px;background:var(--accent-soft);color:var(--accent-ink);display:grid;place-items:center;font-weight:700;font-size:16px;flex:none">G</div>
             <div style="min-width:0">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                 <b id="accSetDisplayName">Not signed in</b>
-                <span id="accSetBadge" class="proj-mini-pill accent">FyreFly</span>
+                <span id="accSetBadge" class="proj-mini-pill accent">Guest</span>
               </div>
-              <small id="accSetEndpointNote" class="muted-note" style="display:block;margin-top:2px">https://max.fyreflysystems.de</small>
+              <small id="accSetEndpointNote" class="muted-note" style="display:block;margin-top:2px">Local mode — no account needed</small>
             </div>
           </div>
           <button type="button" class="btn tiny danger" id="accSignOutBtn">Sign Out</button>
@@ -1150,17 +1165,17 @@
         <div class="field-row">
           <label class="field">
             <span>Email / Username</span>
-            <input type="text" id="accSetEmail" placeholder="name@grimm.durag.com or maximiliansp03@gmail.com" autocomplete="username" />
+            <input type="text" id="accSetEmail" placeholder="name@company.com or user number" autocomplete="username" />
           </label>
           <label class="field">
-            <span>Password <small style="font-weight:400;color:var(--muted)">(optional for @grimm.durag.com)</small></span>
+            <span>Password <small style="font-weight:400;color:var(--muted)">(optional for passwordless domains)</small></span>
             <input type="password" id="accSetPassword" placeholder="Leave blank for passwordless email" autocomplete="current-password" />
           </label>
         </div>
 
         <label class="field" style="margin-top:8px">
-          <span>FyreFly Endpoint URL</span>
-          <input type="url" id="accSetEndpoint" placeholder="https://max.fyreflysystems.de" />
+          <span>mx-GPT Server URL</span>
+          <input type="url" id="accSetEndpoint" placeholder="https://your-mxgpt-server.example" />
         </label>
 
         <div style="display:flex;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap">
