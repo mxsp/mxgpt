@@ -1441,11 +1441,11 @@ function buildIcsText({ title = 'Follow-up Meeting', description = '', start = n
   const startDt = start ? new Date(start) : new Date(Date.now() + 24 * 60 * 60 * 1000);
   if (Number.isNaN(startDt.getTime())) startDt.setTime(Date.now() + 24 * 60 * 60 * 1000);
   const endDt = new Date(startDt.getTime() + Math.max(15, Number(durationMin) || 30) * 60000);
-  const uid = `mxcowork-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@fyreflysystems.de`;
+  const uid = `mxcowork-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@mx-cowork.local`;
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//mx-Cowork//FyreFly Systems//EN',
+    'PRODID:-//mx-Cowork//mx-Cowork//EN',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
     'BEGIN:VEVENT',

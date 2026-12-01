@@ -1,6 +1,6 @@
 # mx-Cowork — Native Desktop AI Coworker (Linux & Windows)
 
-**mx-Cowork** is a native Electron desktop application (zero local web server, zero browser tabs) matching the visual design of the **mx-GPT** web app, upgraded with direct OS file navigation & live editing, built-in login (`https://max.fyreflysystems.de` default), multi-provider support, and a built-in GitHub Release updater.
+**mx-Cowork** is a native Electron desktop application (zero local web server, zero browser tabs) matching the visual design of the **mx-GPT** web app, upgraded with direct OS file navigation & live editing, local-first Ollama default (LAN autodiscovery), multi-provider support, and a built-in GitHub Release updater.
 
 ## Modes
 - **Fast (`lfm3:latest`)** — Instant replies, quick file lookups, and fast rewrites.

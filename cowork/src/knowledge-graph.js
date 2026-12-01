@@ -486,7 +486,7 @@ function parseJsonLoose(text) {
 }
 
 /**
- * Enrich a structural project graph using the configured FAST model (e.g. lfm3:latest)
+ * Enrich a structural project graph using the configured FAST model 
  * to infer architectural clusters, per-file roles, conceptual cross-file links,
  * and a concise project summary, then persist to the project's graph cache.
  */
@@ -512,7 +512,7 @@ async function mapProjectWithFastModel({ projectId = '', workspace = '', useFast
   }
 
   const cfg = storage.getSettings();
-  const fastModel = cfg.graphMapperModel || cfg.fastModel || 'prov:nebius-eu-north1/nvidia/Nemotron-3_5-Lightning';
+  const fastModel = cfg.graphMapperModel || cfg.fastModel || cfg.smartModel || '';
   onProgress?.({ phase: 'mapping', message: `Mapping semantics with Fast model (${fastModel.replace(/:latest$/, '')})…` });
 
   // Build ultra-compact digest so the Fast model responds in ~1-3 seconds
